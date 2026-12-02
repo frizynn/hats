@@ -16,6 +16,16 @@
 //! `loginRefusedAt` (Unix seconds), when present, says the provider refused
 //! the account's login when its limits were last asked for (expired or
 //! revoked): it has to sign in again. The next reading that works clears it.
+//!
+//! Besides `five_hour` and `seven_day`, a window named `seven_day_<model>`
+//! (such as `seven_day_fable`) is a weekly limit of one model only. It is
+//! shown but never switches accounts: other models still run there.
+//!
+//! `gifts`, when present, are the limit resets the provider gave the account
+//! and when each must be used by (see `Gift`).
+//!
+//! Every change of a `seven_day` window is also appended to `history.jsonl`
+//! (see `history`), which the estimate reads.
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
@@ -27,6 +37,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::account::{Account, Harness, newest_rollout};
+use crate::history;
 use crate::store::Store;
 
 pub const FILE_NAME: &str = "limits.json";
@@ -34,6 +45,9 @@ const VERSION: u32 = 1;
 /// While the limits stay the same, refresh `observedAt` at most this often:
 /// readers learn the data is current without a write on every repaint.
 const REFRESH: Duration = Duration::from_secs(60);
+/// Gifts read longer ago than this may have been used since (polls run every
+/// minute, but the provider often answers 429).
+pub const GIFTS_FRESH: Duration = Duration::from_secs(5 * 60);
 /// Codex writes a `token_count` event after every response; the newest one
 /// sits near the end of the rollout.
 const ROLLOUT_TAIL: u64 = 256 * 1024;
@@ -54,6 +68,63 @@ pub struct LimitWindow {
     pub resets_at: i64,
 }
 
+/// Limit resets the provider gave an account, such as `One full limit reset
+/// (November 2026)`: it clears the limits named in `clears` when claimed in
+/// Claude Code, until `ends_at`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Gift {
+    /// The provider's id for it, which claiming it names.
+    #[serde(default)]
+    pub id: String,
+    pub label: String,
+    pub left: u32,
+    pub total: u32,
+    /// Unix seconds; 0 when the provider gives no end.
+    #[serde(rename = "endsAt")]
+    pub ends_at: i64,
+    /// Windows it clears: `five_hour`, `seven_day`, `seven_day_overage_included`.
+    pub clears: Vec<String>,
+    /// Whether the provider would honor it now.
+    #[serde(rename = "usableNow")]
+    pub usable_now: bool,
+    /// Use of each window it clears when last read, as the provider counts
+    /// it; empty when the provider did not say.
+    #[serde(
+        default,
+        rename = "percentUsed",
+        skip_serializing_if = "HashMap::is_empty"
+    )]
+    pub percent_used: HashMap<String, f64>,
+}
+
+impl Gift {
+    /// Whether it can still be claimed: some left and not past its end.
+    pub fn live(&self, now: i64) -> bool {
+        self.left > 0 && !self.id.is_empty() && (self.ends_at == 0 || self.ends_at > now)
+    }
+
+    /// Whether using it now would clear anything: some window it clears is
+    /// in use, or the provider did not say. A Fable reset on an account that
+    /// has not used Fable would be spent for nothing.
+    pub fn clears_something(&self) -> bool {
+        self.percent_used.is_empty()
+            || self
+                .clears
+                .iter()
+                .any(|c| self.percent_used.get(c).is_some_and(|p| *p > 0.0))
+    }
+
+    /// Whether it clears the weekly limit of every model.
+    pub fn clears_weekly(&self) -> bool {
+        self.clears.iter().any(|c| c == "seven_day")
+    }
+}
+
+/// Whether `name` is the window of one model only, such as `seven_day_fable`.
+pub fn is_scoped(name: &str) -> bool {
+    name.starts_with("seven_day_")
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reading {
     /// Unix milliseconds.
@@ -65,17 +136,29 @@ pub struct Reading {
     pub plan: Option<String>,
     /// Unix seconds when the provider refused the login, until a reading works.
     pub login_refused_at: Option<i64>,
+    pub gifts: Vec<Gift>,
+    /// Unix milliseconds when the provider last listed `gifts`; 0 when never.
+    /// The status line refreshes the windows but not the gifts, so the
+    /// windows can be fresh while the gifts are not.
+    pub gifts_at: u64,
 }
 
 impl Reading {
+    /// Whether `gifts` were read recently enough to act on: a reset used in
+    /// Claude Code shows up only on the next reading that lists them.
+    pub fn gifts_fresh(&self, now: SystemTime) -> bool {
+        self.gifts_at + GIFTS_FRESH.as_millis() as u64 > unix_millis(now)
+    }
+
     /// Whether a rate limit error still counts the account as full.
     pub fn limited(&self, now: SystemTime) -> bool {
         self.limited_until
             .is_some_and(|until| until > unix_secs(now))
     }
 
-    /// Highest use across windows, counting a window that already reset as
-    /// empty: an old reading still says when its limit came back.
+    /// Highest use across the windows of every model, counting a window that
+    /// already reset as empty: an old reading still says when its limit came
+    /// back.
     pub fn binding_used(&self, now: SystemTime) -> f64 {
         if self.limited(now) {
             return 100.0;
@@ -83,6 +166,7 @@ impl Reading {
         let now = unix_secs(now);
         self.windows
             .iter()
+            .filter(|w| !is_scoped(&w.name))
             .map(|w| {
                 if w.resets_at <= now {
                     0.0
@@ -120,6 +204,14 @@ struct AccountLimits {
         skip_serializing_if = "Option::is_none"
     )]
     login_refused_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    gifts: Vec<Gift>,
+    #[serde(rename = "giftsAt", default, skip_serializing_if = "is_zero")]
+    gifts_at: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 impl AccountLimits {
@@ -132,6 +224,8 @@ impl AccountLimits {
             windows,
             limited_until: None,
             login_refused_at: None,
+            gifts: Vec::new(),
+            gifts_at: 0,
         }
     }
 }
@@ -160,6 +254,8 @@ pub fn claude_readings(store: &Store) -> HashMap<String, Reading> {
                 limited_until: a.limited_until,
                 plan: None,
                 login_refused_at: a.login_refused_at,
+                gifts: a.gifts,
+                gifts_at: a.gifts_at,
             };
             (a.account, reading)
         })
@@ -169,28 +265,79 @@ pub fn claude_readings(store: &Store) -> HashMap<String, Reading> {
 /// Stores the reading of one account, which also says its login works.
 /// Numbers that differ from the stored ones replace what a rate limit error
 /// taught; the same numbers only say they are still current.
+///
+/// A reading without a window the stored one has (the status line knows only
+/// `five_hour` and `seven_day`) keeps that window until it resets, and
+/// `gifts` of `None` keeps the stored ones.
 pub fn save(
     store: &Store,
     account: &Account,
     id: &str,
-    windows: Vec<LimitWindow>,
+    mut windows: Vec<LimitWindow>,
+    gifts: Option<Vec<Gift>>,
     now: SystemTime,
 ) -> io::Result<()> {
     let observed_at = unix_millis(now);
-    update(store, account.harness, id, |entry| match entry {
-        Some(old) if old.windows == windows && old.label == account.label => {
-            let refused = old.login_refused_at.take().is_some();
-            if !refused && observed_at < old.observed_at + REFRESH.as_millis() as u64 {
-                return false;
+    let mut weekly_changed = None;
+    update(store, account.harness, id, |entry| {
+        if let Some(old) = entry.as_ref() {
+            let kept: Vec<_> = old
+                .windows
+                .iter()
+                .filter(|o| o.resets_at > unix_secs(now))
+                .filter(|o| !windows.iter().any(|w| w.name == o.name))
+                .cloned()
+                .collect();
+            windows.extend(kept);
+        }
+        let listed = gifts.is_some();
+        let gifts_at = if listed {
+            observed_at
+        } else {
+            entry.as_ref().map_or(0, |o| o.gifts_at)
+        };
+        let gifts = gifts
+            .clone()
+            .or_else(|| entry.as_ref().map(|o| o.gifts.clone()))
+            .unwrap_or_default();
+        let weekly = |ws: &[LimitWindow]| ws.iter().find(|w| w.name == "seven_day").cloned();
+        let new_weekly = weekly(&windows);
+        if new_weekly.is_some() && new_weekly != entry.as_ref().and_then(|o| weekly(&o.windows)) {
+            weekly_changed = new_weekly;
+        }
+        match entry {
+            Some(old)
+                if same_windows(&old.windows, &windows)
+                    && old.gifts == gifts
+                    && old.label == account.label =>
+            {
+                let refused = old.login_refused_at.take().is_some();
+                if !refused && !listed && observed_at < old.observed_at + REFRESH.as_millis() as u64
+                {
+                    return false;
+                }
+                old.observed_at = observed_at;
+                old.gifts_at = gifts_at;
+                true
             }
-            old.observed_at = observed_at;
-            true
+            _ => {
+                let mut fresh = AccountLimits::new(account, id, observed_at, windows.clone());
+                fresh.gifts = gifts;
+                fresh.gifts_at = gifts_at;
+                *entry = Some(fresh);
+                true
+            }
         }
-        _ => {
-            *entry = Some(AccountLimits::new(account, id, observed_at, windows));
-            true
-        }
-    })
+    })?;
+    if let (Some(w), Harness::Claude) = (weekly_changed, account.harness) {
+        history::append(store, id, &account.label, &w, now)?;
+    }
+    Ok(())
+}
+
+/// The same windows, in any order.
+fn same_windows(a: &[LimitWindow], b: &[LimitWindow]) -> bool {
+    a.len() == b.len() && a.iter().all(|w| b.contains(w))
 }
 
 /// Stores a reading taken elsewhere at `observed_at` (Unix milliseconds),
@@ -365,6 +512,8 @@ pub fn codex_reading(sessions: &Path) -> io::Result<Option<Reading>> {
             limited_until: None,
             plan,
             login_refused_at: None,
+            gifts: Vec::new(),
+            gifts_at: 0,
         }));
     }
     Ok(None)
