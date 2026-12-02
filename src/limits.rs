@@ -84,12 +84,31 @@ pub struct Gift {
     /// Whether the provider would honor it now.
     #[serde(rename = "usableNow")]
     pub usable_now: bool,
+    /// Use of each window it clears when last read, as the provider counts
+    /// it; empty when the provider did not say.
+    #[serde(
+        default,
+        rename = "percentUsed",
+        skip_serializing_if = "HashMap::is_empty"
+    )]
+    pub percent_used: HashMap<String, f64>,
 }
 
 impl Gift {
     /// Whether it can still be claimed: some left and not past its end.
     pub fn live(&self, now: i64) -> bool {
         self.left > 0 && !self.id.is_empty() && (self.ends_at == 0 || self.ends_at > now)
+    }
+
+    /// Whether using it now would clear anything: some window it clears is
+    /// in use, or the provider did not say. A Fable reset on an account that
+    /// has not used Fable would be spent for nothing.
+    pub fn clears_something(&self) -> bool {
+        self.percent_used.is_empty()
+            || self
+                .clears
+                .iter()
+                .any(|c| self.percent_used.get(c).is_some_and(|p| *p > 0.0))
     }
 
     /// Whether it clears the weekly limit of every model.

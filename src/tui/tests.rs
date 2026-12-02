@@ -214,6 +214,7 @@ fn a_model_limit_and_gifted_resets_show_and_outlive_the_status_line() {
         ends_at: at(24 * 20),
         clears: vec!["five_hour".to_owned(), "seven_day".to_owned()],
         usable_now: true,
+        percent_used: Default::default(),
     };
     // What a poll reads from the provider.
     let polled = vec![
@@ -267,6 +268,7 @@ fn a_free_reset_asks_twice_and_any_other_key_keeps_it() {
         ends_at: unix_secs(now) + 86_400 * 20,
         clears: clears.iter().map(|c| (*c).to_owned()).collect(),
         usable_now: true,
+        percent_used: Default::default(),
     };
     let windows = vec![LimitWindow {
         name: "seven_day".to_owned(),
@@ -314,6 +316,53 @@ fn f_shows_only_on_an_account_with_a_reset_to_use() {
     let screen = text(&mut app);
     assert!(
         !screen.lines().last().unwrap().contains("free reset"),
+        "{screen}"
+    );
+    app.on_key(key(KeyCode::Char('f')));
+    assert!(text(&mut app).contains("'work' has no free reset to use now."));
+}
+
+#[test]
+fn f_hides_a_reset_that_would_clear_nothing() {
+    let (_dir, store) = sandbox();
+    let work = account(&store, "work", Some(42.0));
+    let id = work.provider_id(&store).unwrap().unwrap();
+    let now = SystemTime::now();
+    // A Fable reset on an account that used neither Fable nor its 5 hours,
+    // as the provider lists it (measured 2026-12-02).
+    let fable = limits::Gift {
+        id: "fable".to_owned(),
+        label: "fable".to_owned(),
+        left: 1,
+        total: 1,
+        ends_at: unix_secs(now) + 86_400 * 20,
+        clears: vec![
+            "five_hour".to_owned(),
+            "seven_day_overage_included".to_owned(),
+        ],
+        usable_now: true,
+        percent_used: [
+            ("five_hour".to_owned(), 0.0),
+            ("seven_day".to_owned(), 97.0),
+            ("seven_day_overage_included".to_owned(), 0.0),
+        ]
+        .into(),
+    };
+    let windows = vec![LimitWindow {
+        name: "seven_day".to_owned(),
+        used_percent: 97.0,
+        resets_at: unix_secs(now) + 3600,
+    }];
+    limits::save(&store, &work, &id, windows, Some(vec![fable]), now).unwrap();
+
+    let mut app = App::new(&store, DARK);
+    let screen = text_at(&mut app, 160, 40);
+    assert!(
+        !screen.lines().last().unwrap().contains("free reset"),
+        "{screen}"
+    );
+    assert!(
+        line_with(&screen, "Free resets").contains("nothing to clear now"),
         "{screen}"
     );
     app.on_key(key(KeyCode::Char('f')));

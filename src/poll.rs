@@ -11,6 +11,7 @@
 //! Requests go through `curl` with the headers on its standard input, so no
 //! token shows in the process list.
 
+use std::collections::HashMap;
 use std::io::{self, Write};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -236,6 +237,8 @@ struct Grant {
     clears: Vec<String>,
     #[serde(default)]
     usable_now: bool,
+    #[serde(default)]
+    percent_used: HashMap<String, Option<f64>>,
 }
 
 /// The windows, and the gifts when the provider listed them.
@@ -291,6 +294,11 @@ fn read_usage(usage: Usage) -> (Vec<LimitWindow>, Option<Vec<Gift>>) {
                 ends_at: g.ends_at.as_deref().and_then(parse_time).unwrap_or(0),
                 clears: g.clears,
                 usable_now: g.usable_now,
+                percent_used: g
+                    .percent_used
+                    .into_iter()
+                    .filter_map(|(k, v)| Some((k, v?)))
+                    .collect(),
             })
             .collect()
     });
@@ -535,7 +543,7 @@ mod tests {
             "cedar_ember":{"eligible":true,"grants":[{"id":"full-reset-2611",
               "label":"One full limit reset (November 2026)","resets_total":1,"resets_left":1,
               "ends_at":"2026-12-10T22:00:00+00:00","clears":["five_hour","seven_day"],
-              "usable_now":true}]}}"#;
+              "usable_now":true,"percent_used":{"five_hour":0,"seven_day":60,"x":null}}]}}"#;
         let (windows, gifts) = read_usage(serde_json::from_str(body).unwrap());
         let fable = windows
             .iter()
@@ -545,6 +553,8 @@ mod tests {
         let gifts = gifts.unwrap();
         assert_eq!(gifts.len(), 1);
         assert!(gifts[0].clears_weekly() && gifts[0].left == 1);
+        assert_eq!(gifts[0].percent_used.get("seven_day"), Some(&60.0));
+        assert!(gifts[0].clears_something());
         assert_eq!(
             gifts[0].ends_at,
             parse_time("2026-12-10T22:00:00Z").unwrap()

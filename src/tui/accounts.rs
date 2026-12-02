@@ -168,7 +168,8 @@ impl App<'_> {
         }
     }
 
-    /// The selected account's gifted resets that the provider would honor now.
+    /// The selected account's gifted resets that the provider would honor now
+    /// and that would clear something.
     fn live_gifts(&self) -> Option<(String, Vec<limits::Gift>)> {
         let s = self.selected_status()?;
         let now = limits::unix_secs(SystemTime::now());
@@ -177,7 +178,7 @@ impl App<'_> {
             .as_ref()?
             .gifts
             .iter()
-            .filter(|g| g.live(now) && g.usable_now)
+            .filter(|g| g.live(now) && g.usable_now && g.clears_something())
             .cloned()
             .collect();
         Some((s.account.label.clone(), gifts))
@@ -952,7 +953,13 @@ fn gifts(gifts: &[limits::Gift], now: SystemTime) -> String {
             } else {
                 format!(" by {}", view::date(g.ends_at))
             };
-            let not_now = if g.usable_now { "" } else { ", not usable now" };
+            let not_now = if !g.usable_now {
+                ", not usable now"
+            } else if !g.clears_something() {
+                ", nothing to clear now"
+            } else {
+                ""
+            };
             format!("{} {what} (use{by}{not_now})", g.left)
         })
         .collect();
