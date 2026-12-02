@@ -45,6 +45,9 @@ pub struct Fleet {
     pub full_gifts: u32,
     /// `runs_out` when those gifts are used as accounts fill.
     pub runs_out_with_gifts: Option<i64>,
+    /// The accounts with an unused full reset, the one that gains the most
+    /// first.
+    pub best_resets: Vec<(String, Gain)>,
     /// Room left under the threshold, in accounts, every `STEP` from now
     /// over the next week: hours from now and room.
     pub curve: Vec<(f64, f64)>,
@@ -168,7 +171,11 @@ fn simulate(
         while need > 1e-9 {
             if gifts
                 && seats.iter().all(|s| s.used >= threshold)
-                && let Some(s) = seats.iter_mut().find(|s| s.gifts > 0)
+                // The one whose week comes back last gains the most.
+                && let Some(s) = seats
+                    .iter_mut()
+                    .filter(|s| s.gifts > 0)
+                    .max_by_key(|s| s.resets_at)
             {
                 s.gifts -= 1;
                 s.used = 0.0;
@@ -188,6 +195,85 @@ fn simulate(
         curve.push(((t - now) as f64 / HOUR as f64, room(&seats, threshold)));
     }
     out
+}
+
+/// What using a reset now gives back before its limits come back by
+/// themselves.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Gain {
+    /// Percent of the weekly limit it clears that this pace could spend
+    /// before that limit comes back anyway.
+    pub percent: f64,
+    /// Percent of that limit in use now: what it clears.
+    pub clears: f64,
+    /// Unix seconds when that limit comes back anyway.
+    pub back_at: i64,
+}
+
+impl Gain {
+    /// Whether most of what it clears would come back by itself before this
+    /// pace could spend it.
+    pub fn mostly_wasted(&self) -> bool {
+        self.percent < self.clears / 2.0 || self.percent < 1.0
+    }
+
+    /// `~10 % (back by itself 18:00)`, or `nothing weekly` when it clears
+    /// none of a weekly limit.
+    pub fn text(&self, clock: impl Fn(i64) -> String) -> String {
+        if self.clears < 1.0 {
+            "nothing weekly".to_owned()
+        } else if self.mostly_wasted() {
+            format!(
+                "~{:.0} % (back by itself {})",
+                self.percent,
+                clock(self.back_at)
+            )
+        } else {
+            format!("~{:.0} %", self.percent)
+        }
+    }
+}
+
+/// What `gift` gives back if used now on an account with `windows`, spent at
+/// `per_hour`: for each weekly limit it clears, what it holds, capped by what
+/// the pace spends before that limit comes back by itself. Counting only up
+/// to that time is right whether or not using it moves the weekly date
+/// (assumed; the provider does not say). 5-hour limits come back within
+/// hours, so they gain nothing here. `None` when it clears no weekly limit.
+pub fn gain(gift: &Gift, windows: &[LimitWindow], per_hour: f64, now: i64) -> Option<Gain> {
+    gift.clears
+        .iter()
+        .filter_map(|c| {
+            // The provider names Fable's weekly limit `seven_day_overage_included`
+            // in gifts and reads it as `seven_day_fable` (same percent, measured
+            // on 4 accounts 2026-12-02).
+            let name = match c.as_str() {
+                "seven_day" => "seven_day",
+                "seven_day_overage_included" => "seven_day_fable",
+                _ => return None,
+            };
+            let window = windows.iter().find(|w| w.name == name);
+            let back_at = window
+                .map(|w| w.resets_at)
+                .filter(|&at| at > now)
+                .unwrap_or(now + WEEK);
+            let held = match window {
+                Some(w) if w.resets_at <= now => 0.0,
+                _ => gift
+                    .percent_used
+                    .get(c)
+                    .copied()
+                    .or(window.map(|w| w.used_percent))
+                    .unwrap_or(0.0),
+            };
+            let spendable = per_hour * (back_at - now) as f64 / HOUR as f64;
+            Some(Gain {
+                percent: held.min(spendable),
+                clears: held,
+                back_at,
+            })
+        })
+        .max_by(|a, b| a.percent.total_cmp(&b.percent))
 }
 
 fn full_gifts(gifts: &[Gift], now: i64) -> u32 {
@@ -253,6 +339,20 @@ pub fn fleet(
             .sum();
         (held / (WEEK / HOUR) as f64, None)
     };
+    let mut best_resets: Vec<(String, Gain)> = usable
+        .iter()
+        .filter_map(|s| {
+            let r = s.reading.as_ref()?;
+            let gain = r
+                .gifts
+                .iter()
+                .filter(|g| g.clears_weekly() && g.live(now) && g.usable_now)
+                .filter_map(|g| gain(g, &r.windows, per_hour, now))
+                .max_by(|a, b| a.percent.total_cmp(&b.percent))?;
+            Some((s.account.label.clone(), gain))
+        })
+        .collect();
+    best_resets.sort_by(|a, b| b.1.percent.total_cmp(&a.1.percent));
     let room = room(&seats, threshold);
     let full_gifts = seats.iter().map(|s| s.gifts).sum();
     let copy = |s: &Seat| Seat {
@@ -278,6 +378,7 @@ pub fn fleet(
         runs_out,
         full_gifts,
         runs_out_with_gifts,
+        best_resets,
         curve,
     })
 }
@@ -350,5 +451,66 @@ mod tests {
         assert!(run_out(seats(), 1.0, 97.0, true, now).is_none_or(|t| t > 120 * 3600));
         // A slow pace lasts the week.
         assert_eq!(run_out(seats(), 0.2, 97.0, false, now), None);
+    }
+
+    fn window(name: &str, used: f64, resets_at: i64) -> LimitWindow {
+        LimitWindow {
+            name: name.to_owned(),
+            used_percent: used,
+            resets_at,
+        }
+    }
+
+    fn gift(clears: &[&str], used: &[(&str, f64)]) -> Gift {
+        Gift {
+            id: "g".to_owned(),
+            label: "g".to_owned(),
+            left: 1,
+            total: 1,
+            ends_at: 0,
+            clears: clears.iter().map(|c| (*c).to_owned()).collect(),
+            usable_now: true,
+            percent_used: used.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect(),
+        }
+    }
+
+    #[test]
+    fn a_reset_gains_only_what_the_pace_spends_before_the_week_comes_back() {
+        let now = 1_000_000;
+        let full = gift(
+            &["five_hour", "seven_day"],
+            &[("five_hour", 0.0), ("seven_day", 97.0)],
+        );
+        // At 7 % an hour: back in 1.5 h gains about 10, back in 3 days all 97.
+        let soon = gain(&full, &[window("seven_day", 97.0, now + 90 * 60)], 7.0, now).unwrap();
+        assert!((soon.percent - 10.5).abs() < 0.01, "{soon:?}");
+        assert!(soon.mostly_wasted());
+        let late = gain(
+            &full,
+            &[window("seven_day", 97.0, now + 3 * 24 * HOUR)],
+            7.0,
+            now,
+        )
+        .unwrap();
+        assert_eq!(late.percent, 97.0);
+        assert!(!late.mostly_wasted());
+        // Fable's reset reads Fable's own weekly limit.
+        let fable = gift(
+            &["five_hour", "seven_day_overage_included"],
+            &[("five_hour", 47.0), ("seven_day_overage_included", 70.0)],
+        );
+        let g = gain(
+            &fable,
+            &[
+                window("seven_day", 97.0, now + HOUR),
+                window("seven_day_fable", 70.0, now + 2 * 24 * HOUR),
+            ],
+            7.0,
+            now,
+        )
+        .unwrap();
+        assert_eq!((g.percent, g.back_at), (70.0, now + 2 * 24 * HOUR));
+        // Only a 5-hour limit to clear gains nothing weekly.
+        assert!(gain(&gift(&["five_hour"], &[("five_hour", 47.0)]), &[], 7.0, now).is_none());
     }
 }

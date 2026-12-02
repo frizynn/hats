@@ -168,6 +168,21 @@ impl App<'_> {
         }
     }
 
+    /// What the accounts of the focused group spend per hour together.
+    fn per_hour(&self) -> Option<f64> {
+        let group = &self.groups[self.accounts.focus];
+        let config = self.config.for_harness(group.harness);
+        let now = SystemTime::now();
+        estimate::read(self.store, group.harness, &group.statuses, config, now).map(|f| f.per_hour)
+    }
+
+    /// What `gift` gives back on the selected account if used now.
+    fn gain(&self, gift: &limits::Gift) -> Option<estimate::Gain> {
+        let r = self.selected_status()?.reading.as_ref()?;
+        let now = limits::unix_secs(SystemTime::now());
+        estimate::gain(gift, &r.windows, self.per_hour()?, now)
+    }
+
     /// The selected account's gifted resets that the provider would honor now
     /// and that would clear something.
     fn live_gifts(&self) -> Option<(String, Vec<limits::Gift>)> {
@@ -205,6 +220,8 @@ impl App<'_> {
                 Step::Redraw
             }
             _ => {
+                let worth = |g: &limits::Gift| self.gain(g).map_or(0.0, |g| g.percent);
+                gifts.sort_by(|a, b| worth(b).total_cmp(&worth(a)));
                 self.accounts.prompt = Some(Prompt::PickReset(label, gifts));
                 Step::Redraw
             }
@@ -766,7 +783,10 @@ impl App<'_> {
             ));
         }
         if let Some(r) = reading.filter(|r| !r.gifts.is_empty()) {
-            rows.push(("Free resets", Line::raw(gifts(&r.gifts, now))));
+            let per_hour = self.per_hour();
+            let gain =
+                |g: &limits::Gift| estimate::gain(g, &r.windows, per_hour?, limits::unix_secs(now));
+            rows.push(("Free resets", Line::raw(gifts(&r.gifts, gain, now))));
         }
         let threshold = self.config.for_harness(s.account.harness).threshold;
         if let Some(p) = estimate::pace(s, threshold, now) {
@@ -848,7 +868,18 @@ impl App<'_> {
                 let choices: Vec<String> = gifts
                     .iter()
                     .enumerate()
-                    .map(|(i, g)| format!("{} {}", i + 1, gift_text(g)))
+                    .map(|(i, g)| {
+                        let gain = self
+                            .gain(g)
+                            .map(|g| {
+                                format!(
+                                    ", gains {}",
+                                    g.text(|at| view::clock(at, SystemTime::now()))
+                                )
+                            })
+                            .unwrap_or_default();
+                        format!("{} {}{gain}", i + 1, gift_text(g))
+                    })
                     .collect();
                 Line::styled(
                     format!(
@@ -864,9 +895,16 @@ impl App<'_> {
                 again: false,
             }) => Line::styled(
                 format!(
-                    "Use {label}'s {} now? It clears {}. y/n",
+                    "Use {label}'s {} now? It clears {}.{} y/n",
                     reset_name(gift),
-                    clears_text(gift)
+                    clears_text(gift),
+                    self.gain(gift)
+                        .filter(|g| g.mostly_wasted())
+                        .map(|g| format!(
+                            " Not worth it now: it gains {}.",
+                            g.text(|at| view::clock(at, SystemTime::now()))
+                        ))
+                        .unwrap_or_default()
                 ),
                 self.bold().patch(self.theme.fg(Color::Yellow)),
             ),
@@ -941,7 +979,11 @@ const DETAILS_HEIGHT: u16 = 14;
 const FORECAST_MIN: u16 = 13;
 
 /// `1 full reset (use by 10 Dec 2026) · 1 Fable reset (use by 9 Mar 2027)`.
-fn gifts(gifts: &[limits::Gift], now: SystemTime) -> String {
+fn gifts(
+    gifts: &[limits::Gift],
+    gain: impl Fn(&limits::Gift) -> Option<estimate::Gain>,
+    now: SystemTime,
+) -> String {
     let now_secs = limits::unix_secs(now);
     let live: Vec<String> = gifts
         .iter()
@@ -960,7 +1002,13 @@ fn gifts(gifts: &[limits::Gift], now: SystemTime) -> String {
             } else {
                 ""
             };
-            format!("{} {what} (use{by}{not_now})", g.left)
+            let worth = match gain(g) {
+                Some(w) if g.usable_now && g.clears_something() => {
+                    format!(", gains {}", w.text(|at| view::clock(at, now)))
+                }
+                _ => String::new(),
+            };
+            format!("{} {what} (use{by}{not_now}{worth})", g.left)
         })
         .collect();
     if live.is_empty() {

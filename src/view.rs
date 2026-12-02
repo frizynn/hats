@@ -212,6 +212,19 @@ pub fn title(harness: Harness) -> &'static str {
 }
 
 /// The estimate as short facts: a name, its value and how it looks.
+/// ` · best first: sesgo4 ~94 %, sesgo1 ~10 % (back by itself 18:00)`.
+fn best_resets(f: &Fleet, now: SystemTime) -> String {
+    if f.best_resets.is_empty() {
+        return String::new();
+    }
+    let ranked: Vec<String> = f
+        .best_resets
+        .iter()
+        .map(|(label, g)| format!("{label} {}", g.text(|at| clock(at, now))))
+        .collect();
+    format!(" · best first: {}", ranked.join(", "))
+}
+
 pub fn estimate_facts(f: &Fleet, now: SystemTime) -> Vec<(&'static str, String, Tone)> {
     let basis = match f.measured_over {
         Some(secs) if secs >= 2 * 86_400 => format!("measured over {} days", secs / 86_400),
@@ -253,9 +266,10 @@ pub fn estimate_facts(f: &Fleet, now: SystemTime) -> Vec<(&'static str, String, 
         facts.push((
             "Free resets",
             format!(
-                "{} full {} unused",
+                "{} full {} unused{}",
                 f.full_gifts,
-                if f.full_gifts == 1 { "reset" } else { "resets" }
+                if f.full_gifts == 1 { "reset" } else { "resets" },
+                best_resets(f, now)
             ),
             Tone::Plain,
         ));
