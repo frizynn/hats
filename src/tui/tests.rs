@@ -370,6 +370,49 @@ fn f_hides_a_reset_that_would_clear_nothing() {
 }
 
 #[test]
+fn f_waits_when_the_resets_were_not_checked_lately() {
+    let (_dir, store) = sandbox();
+    let work = account(&store, "work", Some(42.0));
+    let id = work.provider_id(&store).unwrap().unwrap();
+    let now = SystemTime::now();
+    let then = now - std::time::Duration::from_secs(6 * 60);
+    let gift = limits::Gift {
+        id: "full".to_owned(),
+        label: "full".to_owned(),
+        left: 1,
+        total: 1,
+        ends_at: unix_secs(now) + 86_400 * 20,
+        clears: vec!["five_hour".to_owned(), "seven_day".to_owned()],
+        usable_now: true,
+        percent_used: Default::default(),
+    };
+    let weekly = |used: f64| {
+        vec![LimitWindow {
+            name: "seven_day".to_owned(),
+            used_percent: used,
+            resets_at: unix_secs(now) + 86_400,
+        }]
+    };
+    // A poll listed the reset 6 minutes ago; since then only the status line
+    // read the windows, as when the provider answers 429.
+    limits::save(&store, &work, &id, weekly(90.0), Some(vec![gift]), then).unwrap();
+    limits::save(&store, &work, &id, weekly(95.0), None, now).unwrap();
+
+    let mut app = App::new(&store, DARK);
+    let screen = text_at(&mut app, 200, 40);
+    assert!(
+        !screen.lines().last().unwrap().contains("free reset"),
+        "{screen}"
+    );
+    assert!(
+        line_with(&screen, "Free resets").contains("f waits for a newer check"),
+        "{screen}"
+    );
+    app.on_key(key(KeyCode::Char('f')));
+    assert!(text(&mut app).contains("were not checked in the last minutes"));
+}
+
+#[test]
 fn the_selected_row_keeps_its_colors_on_a_background() {
     let (_dir, store) = sandbox();
     account(&store, "work", Some(95.0));

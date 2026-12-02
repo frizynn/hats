@@ -188,9 +188,12 @@ impl App<'_> {
     fn live_gifts(&self) -> Option<(String, Vec<limits::Gift>)> {
         let s = self.selected_status()?;
         let now = limits::unix_secs(SystemTime::now());
-        let gifts: Vec<limits::Gift> = s
-            .reading
-            .as_ref()?
+        let reading = s.reading.as_ref()?;
+        // Stale gifts may have been used in Claude Code since.
+        if !reading.gifts_fresh(SystemTime::now()) {
+            return Some((s.account.label.clone(), Vec::new()));
+        }
+        let gifts: Vec<limits::Gift> = reading
             .gifts
             .iter()
             .filter(|g| g.live(now) && g.usable_now && g.clears_something())
@@ -207,7 +210,15 @@ impl App<'_> {
         };
         match gifts.len() {
             0 => {
-                self.fail(format!("'{label}' has no free reset to use now."));
+                let stale = self
+                    .selected_status()
+                    .and_then(|s| s.reading.as_ref())
+                    .is_some_and(|r| !r.gifts.is_empty() && !r.gifts_fresh(SystemTime::now()));
+                self.fail(if stale {
+                    format!("'{label}': its free resets were not checked in the last minutes; try again after the next check.")
+                } else {
+                    format!("'{label}' has no free reset to use now.")
+                });
                 Step::Redraw
             }
             1 => {
@@ -786,7 +797,18 @@ impl App<'_> {
             let per_hour = self.per_hour();
             let gain =
                 |g: &limits::Gift| estimate::gain(g, &r.windows, per_hour?, limits::unix_secs(now));
-            rows.push(("Free resets", Line::raw(gifts(&r.gifts, gain, now))));
+            let mut text = gifts(&r.gifts, gain, now);
+            if !r.gifts_fresh(now) {
+                text = if r.gifts_at == 0 {
+                    format!("{text} · not checked yet, f waits for a check")
+                } else {
+                    format!(
+                        "{text} · checked {}, f waits for a newer check",
+                        view::clock((r.gifts_at / 1000) as i64, now)
+                    )
+                };
+            }
+            rows.push(("Free resets", Line::raw(text)));
         }
         let threshold = self.config.for_harness(s.account.harness).threshold;
         if let Some(p) = estimate::pace(s, threshold, now) {

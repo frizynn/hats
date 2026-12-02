@@ -45,6 +45,9 @@ const VERSION: u32 = 1;
 /// While the limits stay the same, refresh `observedAt` at most this often:
 /// readers learn the data is current without a write on every repaint.
 const REFRESH: Duration = Duration::from_secs(60);
+/// Gifts read longer ago than this may have been used since (polls run every
+/// minute, but the provider often answers 429).
+pub const GIFTS_FRESH: Duration = Duration::from_secs(5 * 60);
 /// Codex writes a `token_count` event after every response; the newest one
 /// sits near the end of the rollout.
 const ROLLOUT_TAIL: u64 = 256 * 1024;
@@ -134,9 +137,19 @@ pub struct Reading {
     /// Unix seconds when the provider refused the login, until a reading works.
     pub login_refused_at: Option<i64>,
     pub gifts: Vec<Gift>,
+    /// Unix milliseconds when the provider last listed `gifts`; 0 when never.
+    /// The status line refreshes the windows but not the gifts, so the
+    /// windows can be fresh while the gifts are not.
+    pub gifts_at: u64,
 }
 
 impl Reading {
+    /// Whether `gifts` were read recently enough to act on: a reset used in
+    /// Claude Code shows up only on the next reading that lists them.
+    pub fn gifts_fresh(&self, now: SystemTime) -> bool {
+        self.gifts_at + GIFTS_FRESH.as_millis() as u64 > unix_millis(now)
+    }
+
     /// Whether a rate limit error still counts the account as full.
     pub fn limited(&self, now: SystemTime) -> bool {
         self.limited_until
@@ -193,6 +206,12 @@ struct AccountLimits {
     login_refused_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     gifts: Vec<Gift>,
+    #[serde(rename = "giftsAt", default, skip_serializing_if = "is_zero")]
+    gifts_at: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 impl AccountLimits {
@@ -206,6 +225,7 @@ impl AccountLimits {
             limited_until: None,
             login_refused_at: None,
             gifts: Vec::new(),
+            gifts_at: 0,
         }
     }
 }
@@ -235,6 +255,7 @@ pub fn claude_readings(store: &Store) -> HashMap<String, Reading> {
                 plan: None,
                 login_refused_at: a.login_refused_at,
                 gifts: a.gifts,
+                gifts_at: a.gifts_at,
             };
             (a.account, reading)
         })
@@ -269,6 +290,12 @@ pub fn save(
                 .collect();
             windows.extend(kept);
         }
+        let listed = gifts.is_some();
+        let gifts_at = if listed {
+            observed_at
+        } else {
+            entry.as_ref().map_or(0, |o| o.gifts_at)
+        };
         let gifts = gifts
             .clone()
             .or_else(|| entry.as_ref().map(|o| o.gifts.clone()))
@@ -285,15 +312,18 @@ pub fn save(
                     && old.label == account.label =>
             {
                 let refused = old.login_refused_at.take().is_some();
-                if !refused && observed_at < old.observed_at + REFRESH.as_millis() as u64 {
+                if !refused && !listed && observed_at < old.observed_at + REFRESH.as_millis() as u64
+                {
                     return false;
                 }
                 old.observed_at = observed_at;
+                old.gifts_at = gifts_at;
                 true
             }
             _ => {
                 let mut fresh = AccountLimits::new(account, id, observed_at, windows.clone());
                 fresh.gifts = gifts;
+                fresh.gifts_at = gifts_at;
                 *entry = Some(fresh);
                 true
             }
@@ -483,6 +513,7 @@ pub fn codex_reading(sessions: &Path) -> io::Result<Option<Reading>> {
             plan,
             login_refused_at: None,
             gifts: Vec::new(),
+            gifts_at: 0,
         }));
     }
     Ok(None)

@@ -292,6 +292,7 @@ pub fn fleet(
     samples: &[Sample],
     now: SystemTime,
 ) -> Option<Fleet> {
+    let now_t = now;
     let now = unix_secs(now);
     let threshold = f64::from(config.threshold);
     let usable: Vec<&Status> = statuses
@@ -342,7 +343,7 @@ pub fn fleet(
     let mut best_resets: Vec<(String, Gain)> = usable
         .iter()
         .filter_map(|s| {
-            let r = s.reading.as_ref()?;
+            let r = s.reading.as_ref().filter(|r| r.gifts_fresh(now_t))?;
             let gain = r
                 .gifts
                 .iter()
