@@ -370,21 +370,51 @@ pub fn claim(
     })
     .to_string();
     let url = format!("https://api.anthropic.com/api/organizations/{org}/reset_rate_limits");
-    let (status, answer) = curl(&format!(
+    let answer = curl(&format!(
         "url = \"{url}\"\nheader = \"Authorization: Bearer {token}\"\nheader = \"anthropic-beta: {BETA}\"\nheader = \"User-Agent: {CLI_AGENT}\"\nheader = \"Content-Type: application/json\"\nmax-time = 25\ndata-binary = \"{}\"\n",
         body.replace('\\', "\\\\").replace('"', "\\\"")
-    ))?;
-    if status == 401 {
-        return Err("the provider refused its login; sign in again with `hats login`".to_owned());
+    ));
+    match claimed(answer) {
+        Ok(claimed) => {
+            if claimed.result == "reset" {
+                ask_soon(store);
+            }
+            Ok(claimed)
+        }
+        Err(Unclaimed::Refused(why)) => Err(why),
+        Err(Unclaimed::Unsure(why)) => {
+            let _ = limits::doubt_gifts(store, account, &id);
+            ask_soon(store);
+            Err(format!(
+                "{why}. It may have been used: hats checks before it offers one again"
+            ))
+        }
     }
-    if status != 200 {
-        return Err(format!("the provider answered {status}"));
+}
+
+/// Why a claim did not end in an answer.
+#[derive(Debug, PartialEq)]
+enum Unclaimed {
+    /// The provider said no: nothing was used.
+    Refused(String),
+    /// Sent, without a clear answer: it may have been used, and asking again
+    /// would use another.
+    Unsure(String),
+}
+
+fn claimed(answer: Result<(u16, Vec<u8>), String>) -> Result<Claimed, Unclaimed> {
+    let (status, body) = answer.map_err(Unclaimed::Unsure)?;
+    match status {
+        200 => serde_json::from_slice(&body)
+            .map_err(|e| Unclaimed::Unsure(format!("its answer was not understood: {e}"))),
+        401 => Err(Unclaimed::Refused(
+            "the provider refused its login; sign in again with `hats login`".to_owned(),
+        )),
+        408 | 500.. => Err(Unclaimed::Unsure(format!("the provider answered {status}"))),
+        _ => Err(Unclaimed::Refused(format!(
+            "the provider answered {status}"
+        ))),
     }
-    let claimed: Claimed = serde_json::from_slice(&answer).map_err(|e| e.to_string())?;
-    if claimed.result == "reset" {
-        ask_soon(store);
-    }
-    Ok(claimed)
 }
 
 /// 32 random hex digits: the provider takes one claim per request id.
@@ -530,6 +560,23 @@ fn parse_time(text: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_claim_without_a_clear_answer_may_have_used_the_reset() {
+        let unsure = |answer| matches!(claimed(answer), Err(Unclaimed::Unsure(_)));
+        assert!(unsure(Err("no answer: timed out".to_owned())));
+        assert!(unsure(Ok((502, Vec::new()))));
+        assert!(unsure(Ok((200, b"<html>".to_vec()))));
+        let refused = |status| {
+            matches!(
+                claimed(Ok((status, Vec::new()))),
+                Err(Unclaimed::Refused(_))
+            )
+        };
+        assert!(refused(401) && refused(429));
+        let used = claimed(Ok((200, br#"{"result":"already_used"}"#.to_vec()))).unwrap();
+        assert_eq!(used.result, "already_used");
+    }
 
     #[test]
     fn reads_a_model_limit_and_the_gifts() {

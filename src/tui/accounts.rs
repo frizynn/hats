@@ -303,7 +303,10 @@ impl App<'_> {
                 "The provider did not reset '{label}': {}.",
                 c.result.replace('_', " ")
             )),
-            Err(e) => self.fail(format!("Could not use {label}'s reset: {e}.")),
+            Err(e) => {
+                super::poll_now();
+                self.fail(format!("Could not use {label}'s reset: {e}."));
+            }
         }
         self.reload();
         Step::Redraw
@@ -593,7 +596,8 @@ impl App<'_> {
                     ("d", "remove"),
                 ];
                 if self.live_gifts().is_some_and(|(_, g)| !g.is_empty()) {
-                    keys.push(("f", "free reset"));
+                    // Before the keys a narrow screen cuts.
+                    keys.insert(3, ("f", "free reset"));
                 }
                 keys
             }
@@ -871,80 +875,81 @@ impl App<'_> {
         frame.render_widget(Paragraph::new(lines).block(block), area);
     }
 
-    fn draw_prompt(&self, frame: &mut Frame, area: Rect) {
-        let line = match &self.accounts.prompt {
+    /// What the prompt says, over as many lines as it needs in `width`.
+    /// The label being typed has its own line, with the cursor.
+    pub(super) fn prompt_lines(&self, width: usize) -> Vec<Line<'static>> {
+        let clock = |at| view::clock(at, SystemTime::now());
+        let (color, texts) = match &self.accounts.prompt {
+            None => return Vec::new(),
             Some(Prompt::Add(input)) => {
                 let prompt = format!("New {} account label: ", self.harness().name());
-                let x = (prompt.chars().count() + input.chars().count()) as u16;
-                frame.set_cursor_position(Position::new(
-                    area.x + x.min(area.width.saturating_sub(1)),
-                    area.y,
-                ));
-                Line::from(format!("{prompt}{input}"))
+                return vec![Line::from(format!("{prompt}{input}"))];
             }
-            Some(Prompt::Remove(label)) => Line::styled(
-                format!("Remove '{label}'? It signs out and deletes its directory. y/n"),
-                self.bold().patch(self.theme.fg(Color::Yellow)),
+            Some(Prompt::Remove(label)) => (
+                Color::Yellow,
+                vec![format!(
+                    "Remove '{label}'? It signs out and deletes its directory. y/n"
+                )],
             ),
             Some(Prompt::PickReset(label, gifts)) => {
-                let choices: Vec<String> = gifts
-                    .iter()
-                    .enumerate()
-                    .map(|(i, g)| {
-                        let gain = self
-                            .gain(g)
-                            .map(|g| {
-                                format!(
-                                    ", gains {}",
-                                    g.text(|at| view::clock(at, SystemTime::now()))
-                                )
-                            })
-                            .unwrap_or_default();
-                        format!("{} {}{gain}", i + 1, gift_text(g))
-                    })
-                    .collect();
-                Line::styled(
-                    format!(
-                        "Which free reset of '{label}'?  {}  · esc cancels",
-                        choices.join("  ")
-                    ),
-                    self.bold().patch(self.theme.fg(Color::Yellow)),
-                )
+                let mut texts = vec![format!("Which free reset of '{label}'? esc cancels")];
+                texts.extend(gifts.iter().enumerate().map(|(i, g)| {
+                    let gain = self
+                        .gain(g)
+                        .map(|g| format!(", gains {}", g.text(clock)))
+                        .unwrap_or_default();
+                    format!("{} {}{gain}", i + 1, gift_text(g))
+                }));
+                (Color::Yellow, texts)
             }
             Some(Prompt::UseReset {
                 label,
                 gift,
                 again: false,
-            }) => Line::styled(
-                format!(
+            }) => (
+                Color::Yellow,
+                vec![format!(
                     "Use {label}'s {} now? It clears {}.{} y/n",
                     reset_name(gift),
                     clears_text(gift),
                     self.gain(gift)
                         .filter(|g| g.mostly_wasted())
-                        .map(|g| format!(
-                            " Not worth it now: it gains {}.",
-                            g.text(|at| view::clock(at, SystemTime::now()))
-                        ))
+                        .map(|g| format!(" Not worth it now: it gains {}.", g.text(clock)))
                         .unwrap_or_default()
-                ),
-                self.bold().patch(self.theme.fg(Color::Yellow)),
+                )],
             ),
             Some(Prompt::UseReset {
                 label,
                 gift,
                 again: true,
-            }) => Line::styled(
-                format!(
+            }) => (
+                Color::Red,
+                vec![format!(
                     "Sure? This spends it for good: {label} keeps {} {} after. y to use it, any other key keeps it",
                     gift.left.saturating_sub(1),
                     if gift.left == 2 { "reset" } else { "resets" }
-                ),
-                self.bold().patch(self.theme.fg(Color::Red)),
+                )],
             ),
-            None => return,
         };
-        frame.render_widget(Paragraph::new(line), area);
+        let style = self.bold().patch(self.theme.fg(color));
+        texts
+            .iter()
+            .flat_map(|t| view::wrap(t, width))
+            .map(|l| Line::styled(l, style))
+            .collect()
+    }
+
+    fn draw_prompt(&self, frame: &mut Frame, area: Rect) {
+        let lines = self.prompt_lines(usize::from(area.width));
+        if let (Some(Prompt::Add(_)), Some(line)) = (&self.accounts.prompt, lines.first()) {
+            frame.set_cursor_position(Position::new(
+                area.x + (line.width() as u16).min(area.width.saturating_sub(1)),
+                area.y,
+            ));
+        }
+        if !lines.is_empty() {
+            frame.render_widget(Paragraph::new(lines), area);
+        }
     }
 
     pub(super) fn line(&self, row: &view::Row) -> Line<'static> {
