@@ -212,7 +212,7 @@ pub fn title(harness: Harness) -> &'static str {
 }
 
 /// The estimate as short facts: a name, its value and how it looks.
-/// ` · best first: sesgo4 ~94 %, sesgo1 ~10 % (back by itself 18:00)`.
+/// ` · best first: work ~94 %, personal ~10 % (back by itself 18:00)`.
 fn best_resets(f: &Fleet, now: SystemTime) -> String {
     if f.best_resets.is_empty() {
         return String::new();
