@@ -84,3 +84,23 @@ fn signed_out_says_how_to_sign_in_and_not_installed_shows_nothing() {
     assert_success(&sb.poll(), &["poll"]);
     assert_eq!(antigravity(&sb).unwrap()["loginRefused"], false);
 }
+
+#[test]
+fn signing_out_hides_the_estimate_and_a_log_left_behind_goes() {
+    let sb = Sandbox::new();
+    installed(&sb);
+    fs::write(sb.home.join("agy-says"), SAYS).unwrap();
+    let state = sb.home.join(".local/state/hats");
+    fs::create_dir_all(&state).unwrap();
+    // Above any pid.
+    let left = state.join(".antigravity-2000000000.log");
+    fs::write(&left, "applyAuthResult: email=dana@example.com,").unwrap();
+    assert_success(&sb.poll(), &["poll"]);
+    assert!(!left.exists());
+
+    fs::remove_file(sb.home.join("agy-says")).unwrap();
+    assert_success(&sb.poll(), &["poll"]);
+    let list = sb.ok(&["list"]);
+    assert!(list.contains("login expired"), "{list}");
+    assert!(!list.contains("room now"), "{list}");
+}

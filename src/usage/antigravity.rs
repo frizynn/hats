@@ -103,8 +103,8 @@ pub fn read(db: &Path, from: u64) -> Result<Conversation, String> {
 
 /// `db` as SQLite names files. Without a `-wal` file nobody has written
 /// since it was last closed, and a read-only SQLite cannot open it as it is:
-/// it would have to make one. `immutable` reads it without, and leaves
-/// nothing in Antigravity's folder.
+/// it would have to make one. `immutable` reads it without. With one, SQLite's
+/// own readers' file (`-shm`) is shared with Antigravity, as it expects.
 fn uri(db: &Path) -> OsString {
     let mut uri = OsString::from("file:");
     for b in db.as_os_str().as_bytes() {

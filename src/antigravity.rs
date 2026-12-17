@@ -16,12 +16,14 @@ use memchr::memmem;
 use serde::Deserialize;
 
 use crate::account::{Harness, Identity, Login, short_hash};
-use crate::limits::LimitWindow;
+use crate::limits::{LimitWindow, open_private};
 use crate::poll::parse_time;
+use crate::process;
 use crate::store::Store;
 
 /// Antigravity answers in about 2 seconds (measured with 1.5.32).
 const TIMEOUT: Duration = Duration::from_secs(15);
+const LOG_PREFIX: &str = ".antigravity-";
 /// `server_oauth.go:382] applyAuthResult: email=dana@example.com, authMethod=...`
 const SIGNED_IN: &[u8] = b"applyAuthResult: email=";
 
@@ -68,9 +70,14 @@ fn login_in(log: &[u8]) -> Option<Login> {
 pub fn usage(store: &Store) -> Option<Result<Answer, String>> {
     // Its own log, so a question a minute leaves nothing in Antigravity's
     // folder. It names the mail, so it goes away at once.
+    remove_left_logs(&store.state);
     let log = store
         .state
-        .join(format!(".antigravity-{}.log", std::process::id()));
+        .join(format!("{LOG_PREFIX}{}.log", std::process::id()));
+    // Made here to be private from the start.
+    if let Err(e) = open_private(&log, true) {
+        return Some(Err(format!("could not write {}: {e}", log.display())));
+    }
     let child = Command::new(Harness::Antigravity.program())
         .arg("--log-file")
         .arg(&log)
@@ -82,8 +89,11 @@ pub fn usage(store: &Store) -> Option<Result<Answer, String>> {
         .spawn();
     let mut child = match child {
         Ok(child) => child,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(e) => return Some(Err(format!("could not start agy: {e}"))),
+        Err(e) => {
+            let _ = fs::remove_file(&log);
+            return (e.kind() != std::io::ErrorKind::NotFound)
+                .then(|| Err(format!("could not start agy: {e}")));
+        }
     };
     let started = Instant::now();
     // The answer is under 3 KB: it fits in the pipe while this waits.
@@ -118,6 +128,22 @@ pub fn usage(store: &Store) -> Option<Result<Answer, String>> {
         let why = err.lines().next().unwrap_or_default();
         Err(format!("agy usage failed ({status}): {why}"))
     }))
+}
+
+/// The logs of questions cut short (Ctrl+C while waiting).
+fn remove_left_logs(state: &Path) {
+    for file in fs::read_dir(state).into_iter().flatten().flatten() {
+        let name = file.file_name();
+        let pid = name.to_str().and_then(|n| {
+            n.strip_prefix(LOG_PREFIX)?
+                .strip_suffix(".log")?
+                .parse()
+                .ok()
+        });
+        if pid.is_some_and(|pid| !process::alive(pid)) {
+            let _ = fs::remove_file(file.path());
+        }
+    }
 }
 
 #[derive(Deserialize)]

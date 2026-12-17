@@ -705,3 +705,18 @@ fn an_antigravity_conversation_that_cannot_be_read_is_tried_again() {
     let stats = f.run();
     assert_eq!((stats.rows, stats.unreadable), (1, 0));
 }
+
+#[test]
+fn going_back_in_an_old_antigravity_conversation_counts_only_what_is_new() {
+    let mut f = Fixture::new();
+    f.conversation();
+    f.sql(&(response(0, "a", JAN_10) + &response(1, "b", JAN_10) + &response(2, "c", JAN_10)));
+    f.run();
+    // Saved long after, when other keys that old are forgotten.
+    let mut saved = Vec::new();
+    f.tally.seen.write(&mut saved, u16::MAX - 1, 90).unwrap();
+    assert_eq!(u32::from_le_bytes(saved[..4].try_into().unwrap()), 3);
+    f.sql("DELETE FROM gen_metadata WHERE idx=2;");
+    f.sql(&response(1, "d", JAN_10));
+    assert_eq!(f.run().rows, 1);
+}

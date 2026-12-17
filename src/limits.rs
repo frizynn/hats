@@ -399,6 +399,8 @@ pub fn mark_limited(store: &Store, account: &Account, id: &str, now: SystemTime)
         let full_until = entry
             .windows
             .iter()
+            // A model's own limit leaves the account's other models working.
+            .filter(|w| !is_scoped(&w.name))
             .filter(|w| w.used_percent >= 100.0 && w.resets_at > now_secs)
             .map(|w| w.resets_at)
             .max();
@@ -419,6 +421,16 @@ pub fn mark_refused(store: &Store, account: &Account, id: &str, now: SystemTime)
         }
         entry.login_refused_at = Some(unix_secs(now));
         true
+    })
+}
+
+/// A reset of the account may have been used: its gifts are not offered again
+/// until the provider lists them.
+pub fn doubt_gifts(store: &Store, account: &Account, id: &str) -> io::Result<()> {
+    update(store, account.harness, id, |entry| {
+        entry
+            .as_mut()
+            .is_some_and(|e| std::mem::take(&mut e.gifts_at) != 0)
     })
 }
 
@@ -469,7 +481,7 @@ fn update(
     fs::rename(&tmp, &path)
 }
 
-fn open_private(path: &Path, truncate: bool) -> io::Result<File> {
+pub fn open_private(path: &Path, truncate: bool) -> io::Result<File> {
     OpenOptions::new()
         .create(true)
         .write(true)
@@ -556,4 +568,39 @@ fn window_name(minutes: u64) -> String {
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_model_limit_does_not_hold_the_account_and_doubt_hides_its_gifts() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store {
+            home: dir.path().join("home"),
+            data: dir.path().join("data"),
+            state: dir.path().join("state"),
+            config: dir.path().join("config.toml"),
+        };
+        let account = Account::default_for(Harness::Claude, &store);
+        let now = SystemTime::now();
+        let windows = [("five_hour", 0.0), ("seven_day_fable", 100.0)]
+            .map(|(name, used_percent)| LimitWindow {
+                name: name.to_owned(),
+                used_percent,
+                resets_at: unix_secs(now) + 4 * 86_400,
+            })
+            .to_vec();
+        save(&store, &account, "a", windows, Some(Vec::new()), now).unwrap();
+        mark_limited(&store, &account, "a", now).unwrap();
+        let reading = &stored_readings(&store, Harness::Claude)["a"];
+        assert_eq!(
+            reading.limited_until,
+            Some(unix_secs(now) + LIMIT_HOLD.as_secs() as i64)
+        );
+        assert!(reading.gifts_fresh(now));
+        doubt_gifts(&store, &account, "a").unwrap();
+        assert!(!stored_readings(&store, Harness::Claude)["a"].gifts_fresh(now));
+    }
 }

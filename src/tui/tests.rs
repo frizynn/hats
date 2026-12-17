@@ -290,12 +290,13 @@ fn a_free_reset_asks_twice_and_any_other_key_keeps_it() {
             .contains("f free reset")
     );
     app.on_key(key(KeyCode::Char('f')));
-    let screen = text_at(&mut app, 160, 40);
-    assert!(
-        line_with(&screen, "Which free reset of 'work'?").contains("1 full reset (use by"),
-        "{screen}"
-    );
+    // Each one on its own line, whole on a narrow screen.
+    let screen = text_at(&mut app, 80, 24);
+    assert!(screen.contains("Which free reset of 'work'?"), "{screen}");
+    assert!(screen.contains("\n1 full reset (use by"), "{screen}");
+    assert!(screen.contains("\n2 Fable reset (use by"), "{screen}");
     app.on_key(key(KeyCode::Char('1')));
+    assert!(text_at(&mut app, 80, 24).contains("y/n"));
     let screen = text_at(&mut app, 160, 40);
     assert!(line_with(&screen, "Use work's full reset now?").contains("5-hour and weekly"));
     app.on_key(key(KeyCode::Char('y')));

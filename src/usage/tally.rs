@@ -178,7 +178,7 @@ impl Seen {
 
     /// `[u32 count]` and that many `[u64 key][u16 day]`, without keys older
     /// than `keep` days before `today`.
-    fn write(&self, out: &mut impl Write, today: u16, keep: u16) -> io::Result<()> {
+    pub fn write(&self, out: &mut impl Write, today: u16, keep: u16) -> io::Result<()> {
         let cutoff = today.saturating_sub(keep);
         let live = || {
             self.keys

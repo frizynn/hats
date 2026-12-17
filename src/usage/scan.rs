@@ -612,7 +612,9 @@ impl<'a> Reader<'a> {
             out.rows.push(Row {
                 key: hash(r.id.as_bytes(), b"antigravity"),
                 day: self.day(r.ms),
-                utc_day: utc_day(r.ms),
+                // Kept for good: conversations stay, and going back in an
+                // old one reads all its responses again.
+                utc_day: u16::MAX,
                 ctx,
                 tokens: r.tokens,
             });

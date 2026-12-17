@@ -21,7 +21,7 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 
 use crate::account::Harness;
-use crate::limits::{LimitWindow, unix_secs};
+use crate::limits::{LimitWindow, open_private, unix_secs};
 use crate::store::Store;
 
 pub const FILE_NAME: &str = "history.jsonl";
@@ -82,7 +82,7 @@ pub fn append(
             })
             .collect();
         let tmp = path.with_extension("jsonl.tmp");
-        fs::write(&tmp, keep)?;
+        open_private(&tmp, true)?.write_all(&keep)?;
         fs::rename(&tmp, &path)?;
     }
     Ok(())
@@ -100,4 +100,43 @@ pub fn read(store: &Store, harness: Harness, since: i64) -> Vec<Sample> {
         .collect();
     samples.sort_by_key(|s| s.at);
     samples
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    #[test]
+    fn trimming_keeps_the_last_days_and_the_file_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store {
+            home: dir.path().join("home"),
+            data: dir.path().join("data"),
+            state: dir.path().join("state"),
+            config: dir.path().join("config.toml"),
+        };
+        store.ensure_state().unwrap();
+        let path = store.state.join(FILE_NAME);
+        let old = r#"{"at":1,"account":"a","label":"a","used":1.0,"resetsAt":2}"#;
+        fs::write(&path, format!("{old}\n").repeat(10_000)).unwrap();
+        let weekly = LimitWindow {
+            name: "seven_day".to_owned(),
+            used_percent: 5.0,
+            resets_at: 3,
+        };
+        append(
+            &store,
+            Harness::Claude,
+            "a",
+            "a",
+            &weekly,
+            SystemTime::now(),
+        )
+        .unwrap();
+        assert_eq!(read(&store, Harness::Claude, 0).len(), 1);
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
 }

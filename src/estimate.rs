@@ -25,6 +25,8 @@ pub const WEEK: i64 = 7 * 24 * HOUR;
 const MIN_HISTORY: i64 = 24 * HOUR;
 /// Two readings of one window may disagree on its reset by about a second.
 const SAME_WINDOW: i64 = HOUR;
+/// Percent a window holds right after a free reset, at most.
+const CLEARED: f64 = 1.0;
 const STEP: i64 = 15 * 60;
 
 /// What the accounts spend together, and how long they last.
@@ -115,15 +117,27 @@ pub fn spent(samples: &[Sample], now: i64) -> (f64, i64) {
     let mut total = 0.0;
     for id in ids {
         let mine: Vec<&Sample> = samples.iter().filter(|s| s.account == id).collect();
-        for pair in mine.windows(2) {
-            let (a, b) = (pair[0], pair[1]);
-            if b.at < since {
+        // An idle session can report old numbers between newer ones, so only
+        // what passes the window's highest reading is new use.
+        let (mut window, mut peak) = (mine[0].resets_at, mine[0].used);
+        for s in &mine[1..] {
+            let rise = if s.resets_at >= window + SAME_WINDOW {
+                window = s.resets_at;
+                peak = s.used;
+                s.used
+            } else if s.resets_at <= window - SAME_WINDOW {
                 continue;
-            }
-            if (b.resets_at - a.resets_at).abs() < SAME_WINDOW {
-                total += (b.used - a.used).max(0.0);
-            } else if b.resets_at > a.resets_at {
-                total += b.used;
+            } else if s.used <= CLEARED {
+                // A free reset emptied it before its time.
+                peak = s.used;
+                0.0
+            } else {
+                let rise = (s.used - peak).max(0.0);
+                peak = peak.max(s.used);
+                rise
+            };
+            if s.at >= since {
+                total += rise;
             }
         }
     }
@@ -289,7 +303,7 @@ fn full_gifts(gifts: &[Gift], now: i64) -> u32 {
 }
 
 /// The estimate for the accounts in `statuses` that auto switching can use;
-/// `None` without any weekly reading.
+/// `None` without any such account or weekly reading.
 pub fn fleet(
     harness: Harness,
     statuses: &[Status],
@@ -305,6 +319,9 @@ pub fn fleet(
         .filter(|s| s.id.is_some() && !s.login_refused())
         .filter(|s| !config.disabled.contains(&s.account.label))
         .collect();
+    if usable.is_empty() {
+        return None;
+    }
     let seats: Vec<Seat> = usable
         .iter()
         .map(|s| {
@@ -439,6 +456,24 @@ mod tests {
         let (total, covered) = spent(&samples, now);
         assert_eq!(total, 20.0 + 10.0);
         assert_eq!(covered, 3 * 86_400);
+    }
+
+    #[test]
+    fn spent_ignores_old_numbers_between_newer_ones() {
+        let now = 10 * WEEK;
+        let (old, new) = (now - 2 * 86_400, now + 5 * 86_400);
+        let mut samples = vec![sample(now - 30 * 3600, "a", 20.0, old)];
+        for i in 0..20 {
+            let at = now - 20 * 3600 + i * 600;
+            samples.push(sample(at, "a", 35.0, new));
+            samples.push(sample(at + 60, "a", 30.0, new));
+            samples.push(sample(at + 120, "a", 20.0, old));
+        }
+        assert_eq!(spent(&samples, now).0, 35.0);
+        // A free reset empties the window; what comes after is new.
+        samples.push(sample(now - 7200, "a", 0.0, new));
+        samples.push(sample(now - 3600, "a", 4.0, new));
+        assert_eq!(spent(&samples, now).0, 39.0);
     }
 
     #[test]
