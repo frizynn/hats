@@ -437,7 +437,7 @@ The Settings tab of the view changes the same keys in place.
 | Registry of account changes | `$XDG_STATE_HOME/hats/switches.jsonl` (default `~/.local/state/hats`), or `$HATS_STATE_DIR` | 0600 |
 | Sessions closed for going unused | `$XDG_STATE_HOME/hats/closes.jsonl` | 0600 |
 | Last limits per account | `$XDG_STATE_HOME/hats/limits.json`, and `limits-antigravity.json` | 0600 |
-| Weekly use over time, for the estimate | `$XDG_STATE_HOME/hats/history.jsonl` | 0600 |
+| Weekly use over time, for the estimate | `$XDG_STATE_HOME/hats/history.jsonl`, and `history-antigravity.jsonl` | 0600 |
 | Current account per harness | `$XDG_STATE_HOME/hats/current-claude`, `current-codex` | |
 | What each `hats run` parent is told by the hooks | `$XDG_STATE_HOME/hats/run/<pid>/`, removed when the parent ends; one a killed parent left is removed by the next `hats run`, `hats use` or `hats` | 0700 |
 | Token totals and scan offsets | `$XDG_STATE_HOME/hats/usage/` | 0600 |
@@ -525,6 +525,10 @@ history exists it is a floor: what the current weekly windows hold, over a
 week. 5-hour limits are left out: they come back within hours. Each
 account's details add its own pace this week and where it ends its week at
 that pace.
+
+Antigravity has the same estimate and chart for its one login, in percent of
+its Gemini weekly limit. Until a day of history exists, its pace is what it
+spent since its week began.
 
 ## Migrating from claude-swap
 

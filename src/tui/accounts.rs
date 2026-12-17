@@ -583,10 +583,15 @@ impl App<'_> {
             frame.render_stateful_widget(list_widget, list, &mut state);
         }
         // The estimate takes the bottom when the details still fit above it.
+        let details_height = if group.harness.switches() {
+            DETAILS_HEIGHT
+        } else {
+            ONE_LOGIN_DETAILS
+        };
         let (details, forecast) = match &fleet {
-            Some(_) if details.height >= DETAILS_HEIGHT + FORECAST_MIN => {
+            Some(_) if details.height >= details_height + FORECAST_MIN => {
                 let [d, f] = Layout::vertical([
-                    Constraint::Length(DETAILS_HEIGHT),
+                    Constraint::Length(details_height),
                     Constraint::Min(FORECAST_MIN),
                 ])
                 .areas(details);
@@ -678,7 +683,11 @@ impl App<'_> {
             .collect();
         lines.push(Line::default());
         lines.push(Line::styled(
-            " Room left under the threshold, in accounts: it drops as they are spent and jumps when one resets",
+            if f.one_login {
+                " Weekly limit left, in percent: it drops as it is spent and jumps back when it resets"
+            } else {
+                " Room left under the threshold, in accounts: it drops as they are spent and jumps when one resets"
+            },
             self.dim(),
         ));
         let title = Line::from(vec![
@@ -699,6 +708,7 @@ impl App<'_> {
         if chart.height < 5 {
             return;
         }
+        let unit = if f.one_login { 100.0 } else { 1.0 };
         let top = f.curve.iter().map(|p| p.1).fold(1.0, f64::max).ceil();
         let color = if f.runs_out.is_some() {
             Color::Yellow
@@ -712,8 +722,8 @@ impl App<'_> {
             .data(&f.curve);
         let y_labels = [
             "0".to_owned(),
-            format!("{:.0}", top / 2.0),
-            format!("{top:.0}"),
+            format!("{:.0}", top * unit / 2.0),
+            format!("{:.0}", top * unit),
         ];
         let label_width = y_labels.iter().map(String::len).max().unwrap_or(1) as u16;
         let [plot, axis] =
@@ -1054,6 +1064,8 @@ fn gift_text(g: &limits::Gift) -> String {
 
 /// Rows the details of one account take, with their title.
 const DETAILS_HEIGHT: u16 = 14;
+/// The same without auto switching and with an expired login.
+const ONE_LOGIN_DETAILS: u16 = 10;
 /// The estimate's facts, the chart's caption and a chart worth reading.
 const FORECAST_MIN: u16 = 13;
 

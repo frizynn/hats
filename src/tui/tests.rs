@@ -989,6 +989,12 @@ fn antigravity_has_its_own_place_once_used_and_nothing_to_switch() {
     let apart = line_with(&screen, "Claude and GPT:");
     assert!(apart.contains("5 %") && apart.contains("6 %"), "{apart}");
     assert!(!screen.contains("Auto switch"), "{screen}");
+    // Its week began just over six days ago: 17 % in that time.
+    let tall = text_at(&mut app, 110, 40);
+    assert!(line_with(&tall, "Next 7 days").starts_with("─"), "{tall}");
+    assert!(line_with(&tall, "Spends").contains("2 % of the weekly limit a day"));
+    assert!(line_with(&tall, "Room now").contains("83 %"));
+    assert!(tall.contains("100│") && tall.contains("now"), "{tall}");
     let foot = screen.lines().last().unwrap();
     assert!(foot.contains("claude") && !foot.contains("login"), "{foot}");
     for c in ['l', 'a', 'd', ' '] {

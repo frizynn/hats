@@ -74,6 +74,8 @@ impl Default for Config {
             codex: HarnessConfig::default(),
             antigravity: HarnessConfig {
                 mode: Mode::Manual,
+                // Nothing moves off it early: it lasts until the limit itself.
+                threshold: 100,
                 ..HarnessConfig::default()
             },
             close_idle: Some(CLOSE_IDLE),

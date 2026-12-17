@@ -239,18 +239,39 @@ pub fn estimate_facts(f: &Fleet, now: SystemTime) -> Vec<(&'static str, String, 
         Some(secs) => format!("measured over {} h", secs / 3600),
         None => "at least; measured after a day of history".to_owned(),
     };
-    let mut facts = vec![
-        (
-            "Spends",
-            format!("{:.1} accounts a week ({basis})", f.accounts_a_week()),
-            Tone::Plain,
-        ),
-        (
-            "Room now",
-            format!("{:.1} of {} accounts", f.room, f.accounts),
-            Tone::Plain,
-        ),
-    ];
+    let mut facts = if f.one_login {
+        let basis = f
+            .measured_over
+            .map_or("since its week began", |_| basis.as_str());
+        vec![
+            (
+                "Spends",
+                format!(
+                    "{:.0} % of the weekly limit a day ({basis})",
+                    f.per_hour * 24.0
+                ),
+                Tone::Plain,
+            ),
+            (
+                "Room now",
+                format!("{:.0} % of the weekly limit", f.room * 100.0),
+                Tone::Plain,
+            ),
+        ]
+    } else {
+        vec![
+            (
+                "Spends",
+                format!("{:.1} accounts a week ({basis})", f.accounts_a_week()),
+                Tone::Plain,
+            ),
+            (
+                "Room now",
+                format!("{:.1} of {} accounts", f.room, f.accounts),
+                Tone::Plain,
+            ),
+        ]
+    };
     facts.push(match f.runs_out {
         None => (
             "Lasts",

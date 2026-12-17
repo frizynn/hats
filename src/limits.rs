@@ -356,8 +356,8 @@ pub fn save(
             }
         }
     })?;
-    if let (Some(w), Harness::Claude) = (weekly_changed, account.harness) {
-        history::append(store, id, &account.label, &w, now)?;
+    if let Some(w) = weekly_changed.filter(|_| account.harness != Harness::Codex) {
+        history::append(store, account.harness, id, &account.label, &w, now)?;
     }
     Ok(())
 }
