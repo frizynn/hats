@@ -1,15 +1,17 @@
-//! Token use of Claude Code and Codex, read from the agents' own logs, and
+//! Token use of Claude Code, Codex and Antigravity, read from the agents' own logs, and
 //! what it would cost at API list price.
 //!
 //! Nothing runs until asked: [`report`] scans what the logs gained since the
 //! last scan, saves the totals under `<state>/usage/` and returns them as
 //! daily rows. The rules are Nenu's (its ADR 0085): Claude rows deduplicated
 //! by message id and request id across logs, Codex rows from the difference
-//! of cumulative totals, offsets per log of whole lines only, tokens kept and
+//! of cumulative totals, Antigravity rows from its conversations by message
+//! id (see `antigravity`), offsets per log of whole lines only, tokens kept and
 //! priced when read. Never a credential, never a usage endpoint, never an
 //! email in the state.
 
 mod accounts;
+mod antigravity;
 mod bytes;
 mod prices;
 mod repos;
@@ -29,7 +31,7 @@ use serde::Serialize;
 use crate::account::{self, Account, Harness, create_private_dir};
 use crate::registry::{self, Switch};
 use crate::store::Store;
-use accounts::{Book, CLAUDE_UNASSIGNED, CODEX_UNASSIGNED, SWAP_PREFIX, SwitchLine};
+use accounts::{Book, SWAP_PREFIX, SwitchLine, UNASSIGNED};
 pub use prices::{PRICES_CHECKED, model_label};
 pub use scan::Stats;
 use scan::{Input, Roots};
@@ -292,8 +294,8 @@ fn account_label(id: &str, labels: &HashMap<String, String>) -> String {
     if let Some(label) = labels.get(id) {
         return label.clone();
     }
-    if id == CLAUDE_UNASSIGNED || id == CODEX_UNASSIGNED {
-        return "unassigned".to_owned();
+    if id.split_once(':').is_some_and(|(_, who)| who == UNASSIGNED) {
+        return UNASSIGNED.to_owned();
     }
     if let Some(slot) = id.strip_prefix(SWAP_PREFIX) {
         return format!("Account {slot}");
@@ -373,7 +375,9 @@ impl Sources {
                     } else {
                         ""
                     };
-                    if harness == Harness::Claude {
+                    // Codex names the account in each rollout; the others
+                    // never do, so who was signed in when is written down.
+                    if harness != Harness::Codex {
                         let last = own
                             .iter()
                             .rev()
@@ -410,6 +414,9 @@ impl Sources {
                             roots.codex.push(home);
                         }
                     }
+                    Harness::Antigravity => roots
+                        .antigravity
+                        .push((config_dir, account.dir.join("conversations"))),
                 }
             }
         }

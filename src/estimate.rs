@@ -1,4 +1,5 @@
-//! How long the Claude accounts last together at the pace they are spent,
+//! How long the Claude accounts, or Antigravity's one, last at the pace they
+//! are spent,
 //! and each account's own pace this week. Weekly limits only: a 5-hour limit
 //! comes back within hours and auto switching moves around it.
 //!
@@ -36,6 +37,9 @@ pub struct Fleet {
     /// Seconds of history the pace comes from; `None` when it is the floor
     /// read from the current windows.
     pub measured_over: Option<i64>,
+    /// The harness has one login: said in percent of its limit, not in
+    /// accounts.
+    pub one_login: bool,
     /// Accounts auto switching can use.
     pub accounts: usize,
     /// Room left under the threshold now, in accounts.
@@ -299,8 +303,9 @@ fn full_gifts(gifts: &[Gift], now: i64) -> u32 {
 }
 
 /// The estimate for the accounts in `statuses` that auto switching can use;
-/// `None` without any weekly reading.
+/// `None` without any such account or weekly reading.
 pub fn fleet(
+    harness: Harness,
     statuses: &[Status],
     config: &HarnessConfig,
     samples: &[Sample],
@@ -314,6 +319,9 @@ pub fn fleet(
         .filter(|s| s.id.is_some() && !s.login_refused())
         .filter(|s| !config.disabled.contains(&s.account.label))
         .collect();
+    if usable.is_empty() {
+        return None;
+    }
     let seats: Vec<Seat> = usable
         .iter()
         .map(|s| {
@@ -345,6 +353,12 @@ pub fn fleet(
     let (total, covered) = spent(samples, now);
     let (per_hour, measured_over) = if covered >= MIN_HISTORY {
         (total / (covered as f64 / HOUR as f64), Some(covered))
+    } else if !harness.switches() {
+        // Its week began with its first use, so the window holds it all.
+        let pace = statuses
+            .iter()
+            .find_map(|s| pace(s, config.threshold, now_t))?;
+        (pace.per_hour, None)
     } else {
         let held: f64 = statuses
             .iter()
@@ -388,6 +402,7 @@ pub fn fleet(
     Some(Fleet {
         per_hour,
         measured_over,
+        one_login: !harness.switches(),
         accounts: usable.len(),
         room,
         runs_out,
@@ -398,7 +413,8 @@ pub fn fleet(
     })
 }
 
-/// The estimate from the stored history; Claude Code only.
+/// The estimate from the stored history; not for Codex, whose history is
+/// not kept.
 pub fn read(
     store: &Store,
     harness: Harness,
@@ -406,11 +422,11 @@ pub fn read(
     config: &HarnessConfig,
     now: SystemTime,
 ) -> Option<Fleet> {
-    if harness != Harness::Claude {
+    if harness == Harness::Codex {
         return None;
     }
-    let samples = history::read(store, unix_secs(now) - WEEK - 86_400);
-    fleet(statuses, config, &samples, now)
+    let samples = history::read(store, harness, unix_secs(now) - WEEK - 86_400);
+    fleet(harness, statuses, config, &samples, now)
 }
 
 #[cfg(test)]

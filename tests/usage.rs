@@ -256,7 +256,7 @@ fn totals_saved_by_a_newer_hats_are_left_alone() {
     let sb = Sandbox::new();
     let totals = sb.home.join(".local/state/hats/usage/totals.json");
     // Days older than Claude Code keeps transcripts: only this file has them.
-    let newer = r#"{"v":2,"days":{"2025-01-01":{}}}"#;
+    let newer = r#"{"v":3,"days":{"2025-01-01":{}}}"#;
     write(&totals, newer);
     let out = sb.cmd(&["usage"]).output().unwrap();
     assert!(!out.status.success());

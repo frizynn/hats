@@ -238,7 +238,7 @@ struct App<'a> {
     store: &'a Store,
     config: Config,
     /// One per harness, in `Harness::ALL` order.
-    groups: [Group; 2],
+    groups: [Group; Harness::ALL.len()],
     tab: Tab,
     accounts: accounts::State,
     settings: settings::State,

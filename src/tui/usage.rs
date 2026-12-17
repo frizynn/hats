@@ -425,6 +425,9 @@ impl App<'_> {
             ),
             self.dim(),
         ));
+        if let Some(note) = report.scan.unreadable_note() {
+            lines.push(Line::styled(note, self.theme.fg(Color::Yellow)));
+        }
         let scroll = self.usage.scroll.min(lines.len().saturating_sub(1) as u16);
         frame.render_widget(
             Paragraph::new(lines)

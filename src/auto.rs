@@ -53,8 +53,8 @@ pub fn statuses(
     harness: Harness,
     config: &HarnessConfig,
 ) -> Result<Vec<Status>, String> {
-    let claude = match harness {
-        Harness::Claude => limits::claude_readings(store),
+    let stored = match harness {
+        Harness::Claude | Harness::Antigravity => limits::stored_readings(store, harness),
         Harness::Codex => Default::default(),
     };
     let mut all = Vec::new();
@@ -78,7 +78,7 @@ pub fn statuses(
             continue;
         }
         let reading = match (harness, &id) {
-            (Harness::Claude, Some(id)) => claude.get(id).cloned(),
+            (Harness::Claude | Harness::Antigravity, Some(id)) => stored.get(id).cloned(),
             (Harness::Codex, Some(_)) => limits::codex_reading(&account.dir.join("sessions"))
                 .ok()
                 .flatten(),
@@ -210,6 +210,7 @@ fn make_default(
             seat::sit(store, account)?;
         }
         Harness::Codex => store.set_current(account).map_err(|e| e.to_string())?,
+        Harness::Antigravity => return Err("Antigravity keeps one login: nothing to switch".into()),
     }
     let line = Switch::new(
         now,

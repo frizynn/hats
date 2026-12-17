@@ -60,6 +60,23 @@ impl App<'_> {
         self.groups[self.accounts.focus].harness
     }
 
+    /// The group `by` places from the shown one, past a harness that is not
+    /// installed and that hats cannot add accounts to.
+    fn neighbor(&self, by: isize) -> usize {
+        let len = self.groups.len() as isize;
+        let mut at = self.accounts.focus as isize;
+        loop {
+            at = (at + by).rem_euclid(len);
+            if self.shown(&self.groups[at as usize]) {
+                return at as usize;
+            }
+        }
+    }
+
+    fn shown(&self, group: &super::Group) -> bool {
+        group.harness.switches() || !group.statuses.is_empty()
+    }
+
     pub(super) fn selected_status(&self) -> Option<&Status> {
         self.groups[self.accounts.focus]
             .statuses
@@ -99,6 +116,22 @@ impl App<'_> {
             None => {}
         }
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        let moves = matches!(
+            key.code,
+            KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right
+        );
+        if !self.harness().switches() && !moves {
+            return match key.code {
+                KeyCode::Enter | KeyCode::Char(' ' | 'a' | 'd' | 'l' | 'u' | 'J' | 'K') => {
+                    self.info(
+                        "Antigravity keeps one login: run `agy` to sign in with another."
+                            .to_owned(),
+                    );
+                    Step::Redraw
+                }
+                _ => Step::Idle,
+            };
+        }
         match key.code {
             KeyCode::Up if shift => self.move_account(-1),
             KeyCode::Down if shift => self.move_account(1),
@@ -107,7 +140,8 @@ impl App<'_> {
             KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
             KeyCode::Left | KeyCode::Right => {
-                self.accounts.focus = (self.accounts.focus + 1) % self.groups.len();
+                let by = if key.code == KeyCode::Left { -1 } else { 1 };
+                self.accounts.focus = self.neighbor(by);
                 self.select_current();
                 Step::Redraw
             }
@@ -552,10 +586,15 @@ impl App<'_> {
             frame.render_stateful_widget(list_widget, list, &mut state);
         }
         // The estimate takes the bottom when the details still fit above it.
+        let details_height = if group.harness.switches() {
+            DETAILS_HEIGHT
+        } else {
+            ONE_LOGIN_DETAILS
+        };
         let (details, forecast) = match &fleet {
-            Some(_) if details.height >= DETAILS_HEIGHT + FORECAST_MIN => {
+            Some(_) if details.height >= details_height + FORECAST_MIN => {
                 let [d, f] = Layout::vertical([
-                    Constraint::Length(DETAILS_HEIGHT),
+                    Constraint::Length(details_height),
                     Constraint::Min(FORECAST_MIN),
                 ])
                 .areas(details);
@@ -577,10 +616,10 @@ impl App<'_> {
             Some(Prompt::UseReset { again: false, .. }) => vec![("y", "continue"), ("n", "keep")],
             Some(Prompt::UseReset { again: true, .. }) => vec![("y", "use it"), ("n", "keep")],
             None => {
-                let other = match group.harness {
-                    Harness::Claude => "codex",
-                    Harness::Codex => "claude",
-                };
+                let other = self.groups[self.neighbor(1)].harness.name();
+                if !group.harness.switches() {
+                    return vec![("←→", other)];
+                }
                 let toggle = match self.selected_status() {
                     Some(s) if self.is_off(&s.account.label) => "enable",
                     _ => "disable",
@@ -609,12 +648,12 @@ impl App<'_> {
     fn harnesses(&self) -> Line<'static> {
         let mut spans = Vec::new();
         for (i, group) in self.groups.iter().enumerate() {
+            if !self.shown(group) {
+                continue;
+            }
             let label = format!(
                 " {} {} ",
-                match group.harness {
-                    Harness::Claude => "Claude Code",
-                    Harness::Codex => "Codex",
-                },
+                group.harness.display_name(),
                 group.statuses.len()
             );
             spans.push(if i == self.accounts.focus {
@@ -648,7 +687,11 @@ impl App<'_> {
             .collect();
         lines.push(Line::default());
         lines.push(Line::styled(
-            " Room left under the threshold, in accounts: it drops as they are spent and jumps when one resets",
+            if f.one_login {
+                " Weekly limit left, in percent: it drops as it is spent and jumps back when it resets"
+            } else {
+                " Room left under the threshold, in accounts: it drops as they are spent and jumps when one resets"
+            },
             self.dim(),
         ));
         let title = Line::from(vec![
@@ -669,6 +712,7 @@ impl App<'_> {
         if chart.height < 5 {
             return;
         }
+        let unit = if f.one_login { 100.0 } else { 1.0 };
         let top = f.curve.iter().map(|p| p.1).fold(1.0, f64::max).ceil();
         let color = if f.runs_out.is_some() {
             Color::Yellow
@@ -682,8 +726,8 @@ impl App<'_> {
             .data(&f.curve);
         let y_labels = [
             "0".to_owned(),
-            format!("{:.0}", top / 2.0),
-            format!("{top:.0}"),
+            format!("{:.0}", top * unit / 2.0),
+            format!("{:.0}", top * unit),
         ];
         let label_width = y_labels.iter().map(String::len).max().unwrap_or(1) as u16;
         let [plot, axis] =
@@ -743,7 +787,7 @@ impl App<'_> {
                     (Some(mail), _) => mail.clone(),
                     // Codex keeps it next to its tokens, which hats never reads.
                     (None, Harness::Codex) => "not read: Codex keeps it with its login".to_owned(),
-                    (None, Harness::Claude) => dash(),
+                    (None, _) => dash(),
                 }),
             ),
             (
@@ -761,8 +805,13 @@ impl App<'_> {
                 "Login",
                 Line::styled(
                     format!(
-                        "expired: the provider refused it at {} · press l to sign in again",
-                        view::clock(at, now)
+                        "expired: the provider refused it at {} · {} to sign in again",
+                        view::clock(at, now),
+                        if s.account.harness.switches() {
+                            "press l"
+                        } else {
+                            "run `agy`"
+                        }
                     ),
                     self.theme.fg(Color::Red),
                 ),
@@ -785,6 +834,22 @@ impl App<'_> {
                 (true, false) => resets.join(" · "),
             }),
         ));
+        for group in limits::groups(windows) {
+            let of = |name: &str| {
+                windows
+                    .iter()
+                    .find(|w| w.name == format!("{name}:{group}"))
+                    .map_or_else(dash, |w| self::resets(w, now))
+            };
+            rows.push((
+                "Other models",
+                Line::raw(format!(
+                    "{group}: 5-hour {} · weekly {}",
+                    of("five_hour"),
+                    of("seven_day")
+                )),
+            ));
+        }
         for w in windows.iter().filter(|w| limits::is_scoped(&w.name)) {
             let model = w.name.trim_start_matches("seven_day_");
             let mut name = model.to_owned();
@@ -833,27 +898,29 @@ impl App<'_> {
             rows.push(("Updated", Line::raw(view::age(r, now))));
         }
         let off = self.is_off(&s.account.label);
-        rows.push((
-            "Auto switch",
-            if off {
-                Line::styled(
-                    "disabled: never moves here · space enables it",
-                    self.theme.fg(Color::Yellow),
-                )
-            } else {
-                Line::raw(
-                    "enabled: may move here when the account in use fills · space disables it",
-                )
-            },
-        ));
-        let last = self.changes.iter().rev().find(|c| {
-            c.harness == s.account.harness
-                && (c.to == s.account.label || c.from.as_deref() == Some(&s.account.label))
-        });
-        rows.push((
-            "Last change",
-            Line::raw(last.map_or_else(|| "none yet".to_owned(), |c| view::change(c, now))),
-        ));
+        if s.account.harness.switches() {
+            rows.push((
+                "Auto switch",
+                if off {
+                    Line::styled(
+                        "disabled: never moves here · space enables it",
+                        self.theme.fg(Color::Yellow),
+                    )
+                } else {
+                    Line::raw(
+                        "enabled: may move here when the account in use fills · space disables it",
+                    )
+                },
+            ));
+            let last = self.changes.iter().rev().find(|c| {
+                c.harness == s.account.harness
+                    && (c.to == s.account.label || c.from.as_deref() == Some(&s.account.label))
+            });
+            rows.push((
+                "Last change",
+                Line::raw(last.map_or_else(|| "none yet".to_owned(), |c| view::change(c, now))),
+            ));
+        }
         let lines: Vec<Line> = rows
             .into_iter()
             .map(|(name, value)| {
@@ -1002,6 +1069,8 @@ fn gift_text(g: &limits::Gift) -> String {
 
 /// Rows the details of one account take, with their title.
 const DETAILS_HEIGHT: u16 = 14;
+/// The same without auto switching and with an expired login.
+const ONE_LOGIN_DETAILS: u16 = 10;
 /// The estimate's facts, the chart's caption and a chart worth reading.
 const FORECAST_MIN: u16 = 13;
 

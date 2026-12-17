@@ -24,6 +24,11 @@
 //! `gifts`, when present, are the limit resets the provider gave the account
 //! and when each must be used by (see `Gift`).
 //!
+//! Antigravity's are in `limits-antigravity.json`, in the same format: a hats
+//! from before it would not read a file that names it. A window named
+//! `five_hour:<models>` or `seven_day:<models>` (such as `seven_day:Claude and
+//! GPT`) is the limit of those models, apart from the ones without a name.
+//!
 //! Every change of a `seven_day` window is also appended to `history.jsonl`
 //! (see `history`), which the estimate reads.
 
@@ -41,6 +46,7 @@ use crate::history;
 use crate::store::Store;
 
 pub const FILE_NAME: &str = "limits.json";
+const ANTIGRAVITY_FILE: &str = "limits-antigravity.json";
 const VERSION: u32 = 1;
 /// While the limits stay the same, refresh `observedAt` at most this often:
 /// readers learn the data is current without a write on every repaint.
@@ -125,6 +131,27 @@ pub fn is_scoped(name: &str) -> bool {
     name.starts_with("seven_day_")
 }
 
+/// The models of a window with a limit of their own: `Claude and GPT` for
+/// `seven_day:Claude and GPT`.
+pub fn group_of(name: &str) -> Option<&str> {
+    name.split_once(':').map(|(_, group)| group)
+}
+
+/// The groups of models among `windows`, each once.
+pub fn groups(windows: &[LimitWindow]) -> Vec<&str> {
+    let mut groups: Vec<&str> = windows.iter().filter_map(|w| group_of(&w.name)).collect();
+    groups.sort_unstable();
+    groups.dedup();
+    groups
+}
+
+fn file_name(harness: Harness) -> &'static str {
+    match harness {
+        Harness::Antigravity => ANTIGRAVITY_FILE,
+        _ => FILE_NAME,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reading {
     /// Unix milliseconds.
@@ -166,7 +193,7 @@ impl Reading {
         let now = unix_secs(now);
         self.windows
             .iter()
-            .filter(|w| !is_scoped(&w.name))
+            .filter(|w| !is_scoped(&w.name) && group_of(&w.name).is_none())
             .map(|w| {
                 if w.resets_at <= now {
                     0.0
@@ -238,15 +265,15 @@ pub fn unix_millis(t: SystemTime) -> u64 {
     t.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
 }
 
-/// Claude readings by account id, from `limits.json`.
-pub fn claude_readings(store: &Store) -> HashMap<String, Reading> {
-    let Ok(bytes) = fs::read(store.state.join(FILE_NAME)) else {
+/// The stored readings of `harness` by account id.
+pub fn stored_readings(store: &Store, harness: Harness) -> HashMap<String, Reading> {
+    let Ok(bytes) = fs::read(store.state.join(file_name(harness))) else {
         return HashMap::new();
     };
     let file: LimitsFile = serde_json::from_slice(&bytes).unwrap_or_default();
     file.accounts
         .into_iter()
-        .filter(|a| a.harness == Harness::Claude)
+        .filter(|a| a.harness == harness)
         .map(|a| {
             let reading = Reading {
                 observed_at: a.observed_at,
@@ -329,8 +356,8 @@ pub fn save(
             }
         }
     })?;
-    if let (Some(w), Harness::Claude) = (weekly_changed, account.harness) {
-        history::append(store, id, &account.label, &w, now)?;
+    if let Some(w) = weekly_changed.filter(|_| account.harness != Harness::Codex) {
+        history::append(store, account.harness, id, &account.label, &w, now)?;
     }
     Ok(())
 }
@@ -426,7 +453,7 @@ fn update(
     change: impl FnOnce(&mut Option<AccountLimits>) -> bool,
 ) -> io::Result<()> {
     store.ensure_state()?;
-    let path = store.state.join(FILE_NAME);
+    let path = store.state.join(file_name(harness));
     let lock = open_private(&store.state.join(".limits.lock"), false)?;
     lock.lock()?;
 
@@ -567,13 +594,13 @@ mod tests {
             .to_vec();
         save(&store, &account, "a", windows, Some(Vec::new()), now).unwrap();
         mark_limited(&store, &account, "a", now).unwrap();
-        let reading = &claude_readings(&store)["a"];
+        let reading = &stored_readings(&store, Harness::Claude)["a"];
         assert_eq!(
             reading.limited_until,
             Some(unix_secs(now) + LIMIT_HOLD.as_secs() as i64)
         );
         assert!(reading.gifts_fresh(now));
         doubt_gifts(&store, &account, "a").unwrap();
-        assert!(!claude_readings(&store)["a"].gifts_fresh(now));
+        assert!(!stored_readings(&store, Harness::Claude)["a"].gifts_fresh(now));
     }
 }

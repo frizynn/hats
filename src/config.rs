@@ -56,6 +56,8 @@ impl Default for HarnessConfig {
 pub struct Config {
     pub claude: HarnessConfig,
     pub codex: HarnessConfig,
+    /// Not in the file: Antigravity has one account and nothing to switch.
+    antigravity: HarnessConfig,
     /// `claude.close_idle`: how long a `hats run` session may go without use
     /// before it is closed; `None` never. Claude Code only: a Codex session
     /// has no hats parent to close it.
@@ -70,6 +72,12 @@ impl Default for Config {
         Self {
             claude: HarnessConfig::default(),
             codex: HarnessConfig::default(),
+            antigravity: HarnessConfig {
+                mode: Mode::Manual,
+                // Nothing moves off it early: it lasts until the limit itself.
+                threshold: 100,
+                ..HarnessConfig::default()
+            },
             close_idle: Some(CLOSE_IDLE),
         }
     }
@@ -108,11 +116,12 @@ const CLAUDE_KEYS: &[(&str, &str)] = &[(
 
 /// The keys of one harness, with their help.
 pub fn keys(harness: Harness) -> impl Iterator<Item = &'static (&'static str, &'static str)> {
-    let only = match harness {
-        Harness::Claude => CLAUDE_KEYS,
-        Harness::Codex => &[],
+    let (shared, only) = match harness {
+        Harness::Claude => (KEYS, CLAUDE_KEYS),
+        Harness::Codex => (KEYS, &[][..]),
+        Harness::Antigravity => (&[][..], &[][..]),
     };
-    KEYS.iter().chain(only)
+    shared.iter().chain(only)
 }
 
 /// The one line of help for a key, without its harness.
@@ -186,6 +195,7 @@ impl Config {
         match harness {
             Harness::Claude => &self.claude,
             Harness::Codex => &self.codex,
+            Harness::Antigravity => &self.antigravity,
         }
     }
 
@@ -193,6 +203,7 @@ impl Config {
         match harness {
             Harness::Claude => &mut self.claude,
             Harness::Codex => &mut self.codex,
+            Harness::Antigravity => &mut self.antigravity,
         }
     }
 

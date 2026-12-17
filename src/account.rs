@@ -3,6 +3,7 @@
 //! credentials; this tool creates the directory and shares the user's
 //! settings into it. A Claude Code account's login moves into `~/.claude`
 //! while it is in use (see `seat`); a Codex account is picked at launch.
+//! Antigravity has only its own directory (see `antigravity`).
 
 use std::fs;
 use std::io::{self, BufRead, BufReader};
@@ -19,6 +20,7 @@ use crate::store::Store;
 pub enum Harness {
     Claude,
     Codex,
+    Antigravity,
 }
 
 /// Entries linked from the harness's default directory into every account so
@@ -47,38 +49,61 @@ const CODEX_SHARED_FILES: &[&str] = &["config.toml", "AGENTS.md", "hooks.json", 
 const CODEX_SHARED_DIRS: &[&str] = &["rules", "skills", "prompts", "plugins"];
 
 impl Harness {
-    pub const ALL: [Harness; 2] = [Harness::Claude, Harness::Codex];
+    pub const ALL: [Harness; 3] = [Harness::Claude, Harness::Codex, Harness::Antigravity];
+
+    /// Whether hats can keep several accounts and change between them.
+    /// Antigravity keeps one login for the whole machine, in one Keychain
+    /// item, whatever its directory.
+    pub fn switches(self) -> bool {
+        self != Harness::Antigravity
+    }
 
     pub fn name(self) -> &'static str {
         match self {
             Harness::Claude => "claude",
             Harness::Codex => "codex",
+            Harness::Antigravity => "antigravity",
+        }
+    }
+
+    /// What a person calls it.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Harness::Claude => "Claude Code",
+            Harness::Codex => "Codex",
+            Harness::Antigravity => "Antigravity",
         }
     }
 
     /// The program this tool execs, looked up on `PATH`.
     pub fn program(self) -> &'static str {
-        self.name()
+        match self {
+            Harness::Antigravity => "agy",
+            _ => self.name(),
+        }
     }
 
+    /// The variable that names its directory; none for Antigravity, which
+    /// hats never starts with another one.
     pub fn env_var(self) -> &'static str {
         match self {
             Harness::Claude => "CLAUDE_CONFIG_DIR",
             Harness::Codex => "CODEX_HOME",
+            Harness::Antigravity => "",
         }
     }
 
     pub fn login_args(self) -> &'static [&'static str] {
         match self {
             Harness::Claude => &["auth", "login"],
-            Harness::Codex => &["login"],
+            Harness::Codex | Harness::Antigravity => &["login"],
         }
     }
 
     pub fn logout_args(self) -> &'static [&'static str] {
         match self {
             Harness::Claude => &["auth", "logout"],
-            Harness::Codex => &["logout"],
+            Harness::Codex | Harness::Antigravity => &["logout"],
         }
     }
 
@@ -86,6 +111,7 @@ impl Harness {
         match self {
             Harness::Claude => ".claude",
             Harness::Codex => ".codex",
+            Harness::Antigravity => ".gemini/antigravity-cli",
         }
     }
 
@@ -100,7 +126,7 @@ impl Harness {
                 &["history.jsonl"],
                 &["projects", "file-history", "todos", "plans"],
             ),
-            Harness::Codex => (&[], &[]),
+            Harness::Codex | Harness::Antigravity => (&[], &[]),
         }
     }
 
@@ -108,6 +134,7 @@ impl Harness {
         match self {
             Harness::Claude => (CLAUDE_SHARED_FILES, CLAUDE_SHARED_DIRS),
             Harness::Codex => (CODEX_SHARED_FILES, CODEX_SHARED_DIRS),
+            Harness::Antigravity => (&[], &[]),
         }
     }
 }
@@ -167,7 +194,7 @@ impl Account {
         let Some(dir) = dir else {
             return match harness {
                 Harness::Claude => crate::seat::current(store),
-                Harness::Codex => Self::default_for(harness, store),
+                _ => Self::default_for(harness, store),
             };
         };
         let label = match dir.parent() {
@@ -266,6 +293,7 @@ impl Account {
                     identity: Identity::default(),
                 }),
             ),
+            Harness::Antigravity => Ok(crate::antigravity::login(&self.dir)),
         }
     }
 

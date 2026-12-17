@@ -944,3 +944,62 @@ fn an_expired_login_shows_on_its_row_and_in_its_details() {
     assert!(!screen.contains("expired"), "{screen}");
     assert!(app.message.as_ref().unwrap().text.contains("is signed in"));
 }
+
+#[test]
+fn antigravity_has_its_own_place_once_used_and_nothing_to_switch() {
+    let (_dir, store) = sandbox();
+    account(&store, "work", Some(42.0));
+    let mut app = App::new(&store, DARK);
+    assert!(!text(&mut app).contains("Antigravity"));
+    // Without it, the arrows go between the other two.
+    app.on_key(key(KeyCode::Left));
+    assert_eq!(app.harness(), Harness::Codex);
+    app.on_key(key(KeyCode::Right));
+    assert_eq!(app.harness(), Harness::Claude);
+
+    let agy = Account::default_for(Harness::Antigravity, &store);
+    fs::create_dir_all(agy.dir.join("log")).unwrap();
+    fs::write(
+        agy.dir.join("log/cli-1.log"),
+        "applyAuthResult: email=dana@example.com, x",
+    )
+    .unwrap();
+    let id = agy.provider_id(&store).unwrap().unwrap();
+    let now = SystemTime::now();
+    let window = |name: &str, used_percent| LimitWindow {
+        name: name.to_owned(),
+        used_percent,
+        resets_at: unix_secs(now) + 3600,
+    };
+    let windows = vec![
+        window("five_hour", 24.0),
+        window("seven_day", 17.0),
+        window("five_hour:Claude and GPT", 5.0),
+        window("seven_day:Claude and GPT", 6.0),
+    ];
+    limits::save(&store, &agy, &id, windows, None, now).unwrap();
+    app.reload();
+    app.on_key(key(KeyCode::Left));
+    assert_eq!(app.harness(), Harness::Antigravity);
+    let screen = text(&mut app);
+    assert!(
+        line_with(&screen, "● default  ").contains("24%"),
+        "{screen}"
+    );
+    assert!(line_with(&screen, "Mail").contains("dana@example.com"));
+    let apart = line_with(&screen, "Claude and GPT:");
+    assert!(apart.contains("5 %") && apart.contains("6 %"), "{apart}");
+    assert!(!screen.contains("Auto switch"), "{screen}");
+    // Its week began just over six days ago: 17 % in that time.
+    let tall = text_at(&mut app, 110, 40);
+    assert!(line_with(&tall, "Next 7 days").starts_with("─"), "{tall}");
+    assert!(line_with(&tall, "Spends").contains("2 % of the weekly limit a day"));
+    assert!(line_with(&tall, "Room now").contains("83 %"));
+    assert!(tall.contains("100│") && tall.contains("now"), "{tall}");
+    let foot = screen.lines().last().unwrap();
+    assert!(foot.contains("claude") && !foot.contains("login"), "{foot}");
+    for c in ['l', 'a', 'd', ' '] {
+        assert_eq!(app.on_key(key(KeyCode::Char(c))), Step::Redraw);
+        assert!(text(&mut app).contains("run `agy`"));
+    }
+}

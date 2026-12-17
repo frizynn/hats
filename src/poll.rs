@@ -8,6 +8,9 @@
 //! under the same locks Claude Code takes for that directory, and saved back
 //! at once: the provider rotates the refresh token.
 //!
+//! Antigravity answers for its own account (see `antigravity`), in the same
+//! poll.
+//!
 //! Requests go through `curl` with the headers on its standard input, so no
 //! token shows in the process list.
 
@@ -25,7 +28,7 @@ use crate::config::HarnessConfig;
 use crate::limits::{self, Gift, LimitWindow, unix_millis};
 use crate::seat::{self, Lock};
 use crate::store::Store;
-use crate::{auto, secret};
+use crate::{antigravity, auto, secret};
 
 const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 const TOKEN_URL: &str = "https://platform.claude.com/v1/oauth/token";
@@ -107,7 +110,8 @@ pub fn poll(store: &Store, config: &HarnessConfig, now: SystemTime) -> Vec<(Stri
             (!a.is_default || seat::holder(store, &id).is_none()).then_some((a, id))
         })
         .collect();
-    let results: Vec<_> = thread::scope(|scope| {
+    let (results, antigravity) = thread::scope(|scope| {
+        let antigravity = scope.spawn(|| read_antigravity(store, now));
         let handles: Vec<_> = accounts
             .iter()
             .map(|(account, id)| {
@@ -121,23 +125,49 @@ pub fn poll(store: &Store, config: &HarnessConfig, now: SystemTime) -> Vec<(Stri
                 })
             })
             .collect();
-        handles
+        let results: Vec<_> = handles
             .into_iter()
             .zip(&accounts)
             .map(|(h, (account, _))| {
                 let result = h.join().unwrap_or_else(|_| Err("crashed".into()));
                 (account.label.clone(), result)
             })
-            .collect()
+            .collect();
+        // Antigravity takes longer, and switching does not depend on it.
+        let _ = auto::check_default(store, Harness::Claude, config, now, None, None);
+        let antigravity = antigravity.join().unwrap_or_else(|_| Err("crashed".into()));
+        (results, antigravity)
     });
-    let _ = auto::check_default(store, Harness::Claude, config, now, None, None);
     results
         .into_iter()
         .filter_map(|(label, r)| match r {
             Ok(()) => None,
             Err(Failed::Refused(why) | Failed::Other(why)) => Some((label, why)),
         })
+        .chain(antigravity.err().map(|why| ("antigravity".to_owned(), why)))
         .collect()
+}
+
+/// Antigravity's limits, when it is installed and was ever used.
+fn read_antigravity(store: &Store, now: SystemTime) -> Result<(), String> {
+    let account = Account::default_for(Harness::Antigravity, store);
+    if !account.dir.is_dir() {
+        return Ok(());
+    }
+    let known = antigravity::login(&account.dir);
+    let saved = match antigravity::usage(store) {
+        None => return Ok(()),
+        Some(Err(why)) => return Err(why),
+        Some(Ok(antigravity::Answer::Limits(windows, login))) => match login.or(known) {
+            Some(login) => limits::save(store, &account, &login.id, windows, None, now),
+            None => return Err("its log does not say who is signed in".to_owned()),
+        },
+        Some(Ok(antigravity::Answer::SignedOut)) => match known {
+            Some(login) => limits::mark_refused(store, &account, &login.id, now),
+            None => return Ok(()),
+        },
+    };
+    saved.map_err(|e| e.to_string())
 }
 
 fn read_one(
@@ -531,7 +561,7 @@ fn curl(config: &str) -> Result<(u16, Vec<u8>), String> {
 }
 
 /// Unix seconds of an RFC 3339 time such as `2026-10-20T03:49:59.73+00:00`.
-fn parse_time(text: &str) -> Option<i64> {
+pub fn parse_time(text: &str) -> Option<i64> {
     let num = |range: std::ops::Range<usize>| text.get(range)?.parse::<i64>().ok();
     let (year, month, day) = (num(0..4)?, num(5..7)?, num(8..10)?);
     let (hour, minute, second) = (num(11..13)?, num(14..16)?, num(17..19)?);

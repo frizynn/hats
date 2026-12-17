@@ -53,6 +53,15 @@ const FAKE_CODEX: &str = r#"#!/bin/sh
 echo "codex CODEX_HOME=${CODEX_HOME-<unset>} args=$*"
 "#;
 
+/// Antigravity: answers what `$HOME/agy-says` holds, or that nobody is
+/// signed in, and logs the login as `agy` does.
+const FAKE_AGY: &str = r#"#!/bin/sh
+[ "$1 $3 $4" = "--log-file usage --json" ] || { echo "agy args=$*" >&2; exit 2; }
+echo "I1 server_oauth.go:382] applyAuthResult: email=dana@example.com, authMethod=consumer" > "$2"
+[ -f "$HOME/agy-says" ] || { echo "Error: Please sign in to view account usage." >&2; exit 1; }
+cat "$HOME/agy-says"
+"#;
+
 pub struct Sandbox {
     _root: tempfile::TempDir,
     pub home: PathBuf,
@@ -70,6 +79,7 @@ impl Sandbox {
             ("claude", FAKE_CLAUDE),
             ("codex", FAKE_CODEX),
             ("curl", FAKE_CURL),
+            ("agy", FAKE_AGY),
         ] {
             write_program(&bin.join(name), script);
         }

@@ -3,7 +3,8 @@
 [![ci](https://github.com/frizynn/hats/actions/workflows/ci.yml/badge.svg)](https://github.com/frizynn/hats/actions/workflows/ci.yml)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Switch Claude Code and Codex between accounts. One small binary, no daemon.
+Switch Claude Code and Codex between accounts, and see Antigravity's limits and
+token use next to theirs. One small binary, no daemon.
 
 Each account is a full configuration directory (`CLAUDE_CONFIG_DIR` for Claude
 Code, `CODEX_HOME` for Codex) where you sign in with the harness's own login.
@@ -84,6 +85,25 @@ else in the meantime.
 
 For Codex, add `--codex` to the same commands: `hats --codex add personal`,
 `hats --codex login personal`.
+
+### Antigravity
+
+With Antigravity's `agy` installed and signed in, its account shows by itself,
+with nothing to set up: its limits and when they reset in `hats list` and the
+Accounts tab (`←→`), its tokens and their cost in `hats usage`.
+
+```
+ANTIGRAVITY · every session runs on ● default
+One login, nothing to switch. The account's line is for Gemini models; others
+have limits of their own.
+  ACCOUNT           5-HOUR LIMIT            WEEKLY LIMIT            UPDATED
+● default           ▰▰▱▱▱▱▱  24% 16:10      ▰▱▱▱▱▱▱  17% Thu 01:42  just now
+    ~/.gemini/antigravity-cli · dana@example.com
+    Claude and GPT  ▱▱▱▱▱▱▱   0%            ▱▱▱▱▱▱▱   0%
+```
+
+Antigravity keeps one login for the whole machine, so there is no second
+account to add or to switch to; `agy` signs in and out.
 
 ## The interactive view
 
@@ -198,6 +218,9 @@ Where the limits come from:
   account's login as expired, as a poll does. In the first minute after a
   change of account, an error in `~/.claude` is taken as the account that
   left.
+- **Antigravity** says its own limits: the same poll runs `agy usage --json`,
+  which takes about 2 seconds. hats never reads its login. The mail comes from
+  the line `agy` logs when it starts, and hats keeps only a hash of it.
 - **Codex** writes `rate_limits` into every `token_count` event of its
   rollouts; hats reads the newest one of each account.
 
@@ -319,8 +342,8 @@ Logs from 2026-09-27; hats keeps what it counted after Claude Code deletes a
 transcript (30 days). Prices of 2026-10-16.
 ```
 
-`hats usage` adds up the tokens in Claude Code's transcripts and Codex's
-rollouts, the files the harnesses already keep, per day, account, model and
+`hats usage` adds up the tokens in Claude Code's transcripts, Codex's rollouts
+and Antigravity's conversations, the files the harnesses already keep, per day, account, model and
 project. The cost is what those tokens would cost at the API's list price,
 with the prices' date and sources in `src/usage/prices.rs`. Claude and ChatGPT
 plans are flat-rate, so it is not what you pay. From 110 columns each cost has
@@ -334,6 +357,11 @@ How it counts:
   message id and request id.
 - Codex writes running totals. Each row counts what it added, and a rollout
   moved to `archived_sessions/` is the same rollout.
+- Antigravity keeps a SQLite file per conversation, with the tokens of each
+  response. hats reads them with the `sqlite3` program (macOS has it; on Linux
+  install it), read only, and counts each response once by its message id.
+  Output includes thinking, and input never includes what the cache held. They
+  do not name the account: they count for the last one seen signed in.
 - Codex names the account in every rollout. Claude Code does not, so a session
   counts for the account of its own line in `switches.jsonl`, written by the
   `SessionStart` hook that `hats setup` installs. Without one, it counts for
@@ -408,8 +436,8 @@ The Settings tab of the view changes the same keys in place.
 | Account directories | `$XDG_DATA_HOME/hats/<harness>/<label>/` (default `~/.local/share/hats`), or `$HATS_HOME` | 0700 |
 | Registry of account changes | `$XDG_STATE_HOME/hats/switches.jsonl` (default `~/.local/state/hats`), or `$HATS_STATE_DIR` | 0600 |
 | Sessions closed for going unused | `$XDG_STATE_HOME/hats/closes.jsonl` | 0600 |
-| Last limits per account | `$XDG_STATE_HOME/hats/limits.json` | 0600 |
-| Weekly use over time, for the estimate | `$XDG_STATE_HOME/hats/history.jsonl` | 0600 |
+| Last limits per account | `$XDG_STATE_HOME/hats/limits.json`, and `limits-antigravity.json` | 0600 |
+| Weekly use over time, for the estimate | `$XDG_STATE_HOME/hats/history.jsonl`, and `history-antigravity.jsonl` | 0600 |
 | Current account per harness | `$XDG_STATE_HOME/hats/current-claude`, `current-codex` | |
 | What each `hats run` parent is told by the hooks | `$XDG_STATE_HOME/hats/run/<pid>/`, removed when the parent ends; one a killed parent left is removed by the next `hats run`, `hats use` or `hats` | 0700 |
 | Token totals and scan offsets | `$XDG_STATE_HOME/hats/usage/` | 0600 |
@@ -469,6 +497,10 @@ list` and the view show it as `login expired` until a reading works again,
 and auto switching never moves to it. A provider that fails for a while
 (network, 429, 5xx) leaves no mark.
 
+`limits-antigravity.json` has the same format. There, `five_hour` and
+`seven_day` are the limits of the Gemini models, and a name with the models
+after a colon, such as `seven_day:Claude and GPT`, is the limit of those.
+
 ### Free resets
 
 Anthropic sometimes gives an account limit resets, such as one full reset a
@@ -493,6 +525,10 @@ history exists it is a floor: what the current weekly windows hold, over a
 week. 5-hour limits are left out: they come back within hours. Each
 account's details add its own pace this week and where it ends its week at
 that pace.
+
+Antigravity has the same estimate and chart for its one login, in percent of
+its Gemini weekly limit. Until a day of history exists, its pace is what it
+spent since its week began.
 
 ## Migrating from claude-swap
 
