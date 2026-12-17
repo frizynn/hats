@@ -12,6 +12,11 @@
 //! Codex reports cached input (priced as the cache read) and no cache-write
 //! split. `codex-auto-review` is not on the page: priced as gpt-5.6-luna, as
 //! ccusage does.
+//!
+//! Google: <https://ai.google.dev/gemini-api/docs/pricing>, read 2026-12-17.
+//! Output includes thinking. Cache writes cost the input rate until
+//! 2027-01-12 and 1.25 times it from then on; Antigravity 1.5.32 reports
+//! none, so only the later rate is here.
 
 use super::Tokens;
 
@@ -46,6 +51,9 @@ const PRICES: &[(&str, Rates)] = &[
     ("gpt-6-luna", [0.1, 0.125, 0.125, 0.01, 0.5]),
     ("gpt-5.6-luna", [0.2, 0.25, 0.25, 0.02, 1.2]),
     ("gpt-5.6-sol", [4.0, 5.0, 5.0, 0.4, 20.0]),
+    ("gemini-4-carbon", [4.0, 5.0, 5.0, 0.2, 20.0]),
+    ("gemini-4-neon", [3.0, 3.75, 3.75, 0.15, 15.0]),
+    ("gemini-4-hydrogen", [1.5, 1.875, 1.875, 0.075, 7.5]),
     ("codex-auto-review", [0.2, 0.25, 0.25, 0.02, 1.2]),
 ];
 
@@ -121,6 +129,16 @@ pub fn model_label(model: &str) -> String {
             }
             None => format!("GPT-{rest}"),
         }
+    } else if let Some(rest) = family.strip_prefix("gemini-") {
+        let words: Vec<String> = rest
+            .split('-')
+            .map(|word| {
+                let mut chars = word.chars();
+                let first = chars.next().map(|c| c.to_uppercase().to_string());
+                first.unwrap_or_default() + chars.as_str()
+            })
+            .collect();
+        format!("Gemini {}", words.join(" "))
     } else if family == "codex-auto-review" {
         "Auto review".to_owned()
     } else {
@@ -187,6 +205,10 @@ mod tests {
             cost("gpt-6.1-sol", &tokens(M, 0, 0, M, M)),
             2.0 + 0.1 + 10.0
         ));
+        assert!(close(
+            cost("gemini-4-neon", &tokens(M, 0, 0, M, M)),
+            3.0 + 0.15 + 15.0
+        ));
         assert_eq!(cost("mystery-model", &tokens(M, 0, 0, 0, 0)), None);
     }
 
@@ -199,6 +221,7 @@ mod tests {
             "claude-haiku-4-5-20251001",
             "claude-haiku-5-5+long",
             "codex-auto-review",
+            "gemini-4-neon",
             "mystery",
         ]
         .into_iter()
@@ -213,6 +236,7 @@ mod tests {
                 "Haiku 4.5",
                 "Haiku 5.5 · long prompt",
                 "Auto review",
+                "Gemini 4 Neon",
                 "mystery"
             ]
         );

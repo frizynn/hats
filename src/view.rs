@@ -8,7 +8,7 @@ use crate::account::Harness;
 use crate::auto::Status;
 use crate::config::{HarnessConfig, Mode, Strategy};
 use crate::estimate::Fleet;
-use crate::limits::{LIMIT_HOLD, LimitWindow, Reading, is_scoped, unix_secs};
+use crate::limits::{LIMIT_HOLD, LimitWindow, Reading, groups, is_scoped, unix_secs};
 use crate::policy::{self, Reason};
 use crate::registry::Change;
 
@@ -113,6 +113,9 @@ impl Layout {
         let mut models: Vec<String> = Vec::new();
         for (harness, config, statuses) in groups {
             for s in statuses {
+                for group in s.reading.iter().flat_map(|r| self::groups(&r.windows)) {
+                    label = label.max(GROUP_INDENT.len() + group.chars().count());
+                }
                 for w in s.reading.iter().flat_map(|r| &r.windows) {
                     if is_scoped(&w.name) && !models.contains(&w.name) {
                         models.push(w.name.clone());
@@ -162,6 +165,9 @@ impl Layout {
     }
 }
 
+/// Before the models with limits of their own, under their account.
+const GROUP_INDENT: &str = "  ";
+
 /// `FABLE` for `seven_day_fable`.
 fn model_title(name: &str) -> String {
     name.trim_start_matches("seven_day_").to_uppercase()
@@ -201,6 +207,7 @@ pub fn home_dir(harness: Harness) -> &'static str {
     match harness {
         Harness::Claude => "~/.claude",
         Harness::Codex => "~/.codex",
+        Harness::Antigravity => "~/.gemini/antigravity-cli",
     }
 }
 
@@ -208,6 +215,7 @@ pub fn title(harness: Harness) -> &'static str {
     match harness {
         Harness::Claude => "CLAUDE CODE",
         Harness::Codex => "CODEX",
+        Harness::Antigravity => "ANTIGRAVITY",
     }
 }
 
@@ -287,7 +295,10 @@ pub fn estimate_sentence(f: &Fleet, now: SystemTime) -> String {
 }
 
 /// What auto mode does, in one sentence.
-pub fn mode_sentence(c: &HarnessConfig) -> String {
+pub fn mode_sentence(harness: Harness, c: &HarnessConfig) -> String {
+    if !harness.switches() {
+        return "One login, nothing to switch. The account's line is for Gemini models; others have limits of their own.".to_owned();
+    }
     match c.mode {
         Mode::Manual => "Manual: it changes only when you choose another account.".to_owned(),
         Mode::Auto => format!(
@@ -306,6 +317,7 @@ pub fn in_use(harness: Harness) -> &'static str {
     match harness {
         Harness::Claude => "every session runs on",
         Harness::Codex => "new sessions start in",
+        Harness::Antigravity => "every session runs on",
     }
 }
 
@@ -325,7 +337,9 @@ pub fn block(
         cell(MARK, Tone::Title),
         cell(format!(" {}", current.unwrap_or("default")), Tone::Strong),
     ]];
-    header.extend(wrap(&mode_sentence(config), width).map(|line| vec![cell(line, Tone::Plain)]));
+    header.extend(
+        wrap(&mode_sentence(harness, config), width).map(|line| vec![cell(line, Tone::Plain)]),
+    );
     let mut titles = format!("  {:<w$}{GAP}", "ACCOUNT", w = layout.label);
     if let Some(w) = layout.who {
         titles += &format!("{:<w$}{GAP}", "SIGNED IN AS");
@@ -374,10 +388,68 @@ pub fn block(
                     Tone::Dim,
                 )]);
             }
+            if layout.second_line
+                && let Some(r) = limits_shown(s, now)
+            {
+                for group in groups(&r.windows) {
+                    let name = format!("{GROUP_INDENT}{group}");
+                    let mut row = vec![cell(
+                        format!("  {name:<w$}{GAP}", w = layout.label),
+                        Tone::Plain,
+                    )];
+                    if let Some(w) = layout.who {
+                        row.push(cell(format!("{:<w$}{GAP}", ""), Tone::Plain));
+                    }
+                    let suffix = format!(":{group}");
+                    row.extend(windows(r, &suffix, config, layout, now));
+                    rows.push(row);
+                }
+            }
             rows
         })
         .collect();
     Block { header, accounts }
+}
+
+/// The numbers on the account's line, when it shows numbers.
+fn limits_shown(s: &Status, now: SystemTime) -> Option<&Reading> {
+    s.reading
+        .as_ref()
+        .filter(|r| s.id.is_some() && !s.login_refused() && !r.limited(now))
+}
+
+/// The 5-hour and weekly windows whose names end in `suffix`: none for the
+/// account's own, `:<models>` for models with limits apart.
+fn windows(
+    r: &Reading,
+    suffix: &str,
+    config: &HarnessConfig,
+    layout: &Layout,
+    now: SystemTime,
+) -> Row {
+    let mut row = Row::new();
+    for name in ["five_hour", "seven_day"] {
+        let name = format!("{name}{suffix}");
+        match r.windows.iter().find(|w| w.name == name) {
+            Some(w) => row.extend(window(
+                w,
+                layout.bar,
+                config.threshold,
+                is_stale(r, now),
+                now,
+            )),
+            None => row.push(cell(
+                format!("{:<w$}", "  –", w = layout.window()),
+                Tone::Dim,
+            )),
+        }
+        row.push(cell(GAP, Tone::Plain));
+    }
+    row
+}
+
+fn is_stale(r: &Reading, now: SystemTime) -> bool {
+    unix_secs(now) - (r.observed_at / 1000) as i64 > STALE_SECS
 }
 
 /// The limits, or why there are none.
@@ -416,18 +488,8 @@ fn state(
             Tone::Bad,
         )];
     }
-    let stale = unix_secs(now) - (r.observed_at / 1000) as i64 > STALE_SECS;
-    let mut row = Row::new();
-    for name in ["five_hour", "seven_day"] {
-        match r.windows.iter().find(|w| w.name == name) {
-            Some(w) => row.extend(window(w, layout.bar, config.threshold, stale, now)),
-            None => row.push(cell(
-                format!("{:<w$}", "  –", w = layout.window()),
-                Tone::Dim,
-            )),
-        }
-        row.push(cell(GAP, Tone::Plain));
-    }
+    let stale = is_stale(r, now);
+    let mut row = windows(r, "", config, layout, now);
     for m in &layout.models {
         let w = model_width(m);
         match r.windows.iter().find(|x| &x.name == m) {
@@ -456,6 +518,9 @@ fn state(
 /// How to sign in to `s`: the key in the interactive view, the command
 /// elsewhere.
 fn sign_in(s: &Status, harness: Harness, hints: Hints, again: &str) -> String {
+    if !harness.switches() {
+        return format!("run `{}` to sign in{again}", harness.program());
+    }
     match hints {
         Hints::Keys => format!("press l to sign in{again}"),
         Hints::Commands => format!("hats{} login {}", flag(harness), s.account.label),
@@ -598,10 +663,7 @@ pub fn auto_report(
     can_move: bool,
     now: SystemTime,
 ) -> Vec<String> {
-    let name = match harness {
-        Harness::Claude => "Claude Code",
-        Harness::Codex => "Codex",
-    };
+    let name = harness.display_name();
     let to = match c.strategy {
         Strategy::Headroom => "the account with the most room",
         Strategy::Next => "the next account in order with room",
@@ -615,7 +677,7 @@ pub fn auto_report(
                     "When the account in use reaches {} % of its 5-hour or weekly limit, Claude Code switches to {to}, the sessions already open too.",
                     c.threshold,
                 ),
-                Harness::Codex => format!(
+                Harness::Codex | Harness::Antigravity => format!(
                     "When the account in use reaches {} % of its 5-hour or weekly limit, new sessions started with `hats run --codex` start in {to}. Running Codex sessions keep their account.",
                     c.threshold
                 ),
@@ -627,7 +689,7 @@ pub fn auto_report(
                 "{} stay in '{current}' until you choose another with `hats{} use <label>`. `hats{} auto on` turns it on.",
                 match harness {
                     Harness::Claude => "All sessions",
-                    Harness::Codex => "New sessions",
+                    Harness::Codex | Harness::Antigravity => "New sessions",
                 },
                 flag(harness),
                 flag(harness)
@@ -637,7 +699,9 @@ pub fn auto_report(
     if c.mode == Mode::Auto {
         lines.push(match harness {
             Harness::Claude => format!("In use now: '{current}'."),
-            Harness::Codex => format!("New sessions start in '{current}'."),
+            Harness::Codex | Harness::Antigravity => {
+                format!("New sessions start in '{current}'.")
+            }
         });
         if !can_move {
             lines.push(stuck(current));
@@ -655,7 +719,7 @@ pub fn auto_report(
             (Harness::Claude, true) => {
                 "Nothing needs to stay open: Claude Code's status line and hooks switch by themselves, and read every account's limits from the provider at most once a minute. To watch it, leave `hats` open.".to_owned()
             }
-            (Harness::Codex, _) => {
+            (Harness::Codex | Harness::Antigravity, _) => {
                 "Nothing needs to stay open: each new session checks when it starts. To watch it, leave `hats` open.".to_owned()
             }
         });
@@ -669,7 +733,9 @@ pub fn chosen(harness: Harness, label: &str) -> String {
         Harness::Claude => format!(
             "Claude Code now runs on '{label}', open sessions too: they take it within 30 seconds."
         ),
-        Harness::Codex => format!("New codex sessions use '{label}'."),
+        Harness::Codex | Harness::Antigravity => {
+            format!("New {} sessions use '{label}'.", harness.name())
+        }
     }
 }
 
@@ -682,7 +748,7 @@ pub fn stuck(current: &str) -> String {
 
 fn flag(harness: Harness) -> &'static str {
     match harness {
-        Harness::Claude => "",
+        Harness::Claude | Harness::Antigravity => "",
         Harness::Codex => " --codex",
     }
 }

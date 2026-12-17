@@ -53,6 +53,7 @@ struct Fixture {
     tmp: tempfile::TempDir,
     claude: PathBuf,
     codex: PathBuf,
+    antigravity: PathBuf,
     project: PathBuf,
     tally: Tally,
     lines: Vec<SwitchLine>,
@@ -65,12 +66,14 @@ impl Fixture {
         let tmp = tempfile::tempdir().unwrap();
         let claude = tmp.path().join(".claude");
         let codex = tmp.path().join(".codex");
+        let antigravity = tmp.path().join(".gemini/antigravity-cli");
         let project = claude.join("projects/-work-demo");
         fs::create_dir_all(&project).unwrap();
         fs::create_dir_all(codex.join("sessions/2026/01/10")).unwrap();
         Self {
             claude,
             codex,
+            antigravity,
             project,
             tmp,
             tally: Tally::empty(Day::parse("2026-01-10").unwrap()),
@@ -91,6 +94,10 @@ impl Fixture {
                 self.claude.join("projects"),
             )],
             codex: vec![self.codex.clone()],
+            antigravity: vec![(
+                self.antigravity.to_string_lossy().into_owned(),
+                self.antigravity.join("conversations"),
+            )],
         };
         let book = Book::new(&self.lines, &self.swap_dirs);
         let home = self.tmp.path().to_path_buf();
@@ -557,4 +564,144 @@ fn a_token_count_no_request_could_have_counts_zero() {
     let r = f.run();
     assert_eq!((r.rows, r.fallback), (2, 0));
     assert_eq!(f.sum(Harness::Claude), [2, 0, 100, 400, 200, 2000, 0]);
+}
+
+/// A protobuf field: a number, or bytes.
+fn number(field: u64, n: u64) -> Vec<u8> {
+    [varint(field << 3), varint(n)].concat()
+}
+
+fn bytes(field: u64, b: &[u8]) -> Vec<u8> {
+    [varint(field << 3 | 2), varint(b.len() as u64), b.to_vec()].concat()
+}
+
+fn varint(mut n: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    while n >= 0x80 {
+        out.push(n as u8 | 0x80);
+        n >>= 7;
+    }
+    out.push(n as u8);
+    out
+}
+
+/// SQL for response `idx`, written at `secs`, in the shape of `agy` 1.5.32;
+/// without tokens while `id` is empty.
+fn response(idx: u64, id: &str, secs: u64) -> String {
+    let usage = [
+        number(1, 1532),
+        number(2, 100),
+        number(3, 30),
+        number(5, 5000),
+        bytes(7, id.as_bytes()),
+        number(9, 20),
+        number(10, 10),
+    ]
+    .concat();
+    let mut chat = number(3, 1532);
+    if !id.is_empty() {
+        chat.extend(bytes(4, &usage));
+    }
+    chat.extend(bytes(19, b"gemini-4-neon"));
+    let data = [bytes(4, b"run"), bytes(1, &chat), bytes(2, &varint(idx))].concat();
+    let step = bytes(1, &[number(1, secs), number(2, 5_000_000)].concat());
+    let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    format!(
+        "REPLACE INTO steps VALUES({idx},x'{}');REPLACE INTO gen_metadata VALUES({idx},x'{}');",
+        hex(&step),
+        hex(&data)
+    )
+}
+
+impl Fixture {
+    fn sql(&self, sql: &str) {
+        let dir = self.antigravity.join("conversations");
+        fs::create_dir_all(&dir).unwrap();
+        let status = std::process::Command::new("sqlite3")
+            .arg(dir.join("c1.db"))
+            .arg(sql)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    fn conversation(&self) {
+        let workspace = bytes(1, &bytes(1, b"file:///work/my%20demo"));
+        let hex: String = workspace.iter().map(|b| format!("{b:02x}")).collect();
+        self.sql(&format!(
+            "PRAGMA journal_mode=WAL;CREATE TABLE steps(idx integer primary key,metadata blob);\
+             CREATE TABLE gen_metadata(idx integer primary key,data blob);\
+             CREATE TABLE trajectory_metadata_blob(id text,data blob);\
+             INSERT INTO trajectory_metadata_blob VALUES('main',x'{hex}');"
+        ));
+    }
+}
+
+const JAN_10: u64 = 1_768_039_200;
+
+#[test]
+fn antigravity_responses_count_once_and_one_in_progress_waits() {
+    let mut f = Fixture::new();
+    f.conversation();
+    f.sql(&(response(0, "a", JAN_10) + &response(1, "b", JAN_10 + 60) + &response(2, "", JAN_10)));
+    let stats = f.run();
+    assert_eq!((stats.rows, stats.unreadable), (2, 0));
+    // Input, output with thinking in it, cache read and thinking.
+    assert_eq!(f.sum(Harness::Antigravity), [2, 200, 60, 0, 0, 10_000, 40]);
+    let t = &f.tally.totals;
+    let key = t.sums.keys().next().unwrap();
+    assert_eq!(key.day, Day::parse("2026-01-10").unwrap());
+    assert_eq!(t.name(key.model), "gemini-4-neon");
+    assert_eq!(t.name(key.account), "antigravity:unassigned");
+    assert_eq!(t.repos[t.name(key.repo)], "my demo");
+
+    // Nothing new: the file is not opened.
+    assert_eq!(f.run().read, 0);
+    f.sql(&response(2, "c", JAN_10 + 120));
+    let stats = f.run();
+    assert_eq!((stats.read, stats.rows, stats.duplicates), (1, 1, 0));
+}
+
+#[test]
+fn a_closed_antigravity_conversation_is_read_and_its_folder_left_as_it_was() {
+    let mut f = Fixture::new();
+    f.conversation();
+    f.sql(&response(0, "a", JAN_10));
+    f.sql("PRAGMA wal_checkpoint(TRUNCATE);");
+    // Antigravity leaves only the database; Apple's sqlite3 keeps these.
+    let dir = f.antigravity.join("conversations");
+    let _ = fs::remove_file(dir.join("c1.db-wal"));
+    let _ = fs::remove_file(dir.join("c1.db-shm"));
+    let stats = f.run();
+    assert_eq!((stats.rows, stats.unreadable), (1, 0));
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+}
+
+#[test]
+fn antigravity_responses_written_over_others_are_counted() {
+    let mut f = Fixture::new();
+    f.conversation();
+    f.sql(&(response(0, "a", JAN_10) + &response(1, "b", JAN_10) + &response(2, "c", JAN_10)));
+    f.run();
+    // Back to the first response, and on from there.
+    f.sql(&(response(1, "d", JAN_10) + &response(2, "e", JAN_10)));
+    let stats = f.run();
+    assert_eq!((stats.rows, stats.duplicates), (2, 1));
+    assert_eq!(f.sum(Harness::Antigravity)[0], 5);
+}
+
+#[test]
+fn an_antigravity_conversation_that_cannot_be_read_is_tried_again() {
+    let mut f = Fixture::new();
+    let dir = f.antigravity.join("conversations");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("c1.db"), "not a database, but long enough to look").unwrap();
+    assert_eq!(f.run().unreadable, 1);
+    assert_eq!(f.run().unreadable, 1);
+    fs::remove_file(dir.join("c1.db")).unwrap();
+    f.conversation();
+    f.sql(&response(0, "a", JAN_10));
+    let stats = f.run();
+    assert_eq!((stats.rows, stats.unreadable), (1, 0));
 }

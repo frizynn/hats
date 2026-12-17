@@ -17,6 +17,9 @@ use crate::account::Harness;
 
 pub const CLAUDE_UNASSIGNED: &str = "claude:unassigned";
 pub const CODEX_UNASSIGNED: &str = "codex:unassigned";
+/// The account of use nobody can be named for, after its harness.
+pub const UNASSIGNED: &str = "unassigned";
+pub const ANTIGRAVITY_UNASSIGNED: &str = "antigravity:unassigned";
 pub const SWAP_PREFIX: &str = "claude:swap-";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -195,7 +198,7 @@ impl Book {
             }
         }
         for line in sorted {
-            if line.harness != Harness::Claude {
+            if line.harness == Harness::Codex {
                 continue;
             }
             seen.entry(&line.config_dir)
@@ -222,12 +225,22 @@ impl Book {
     }
 
     pub fn claude(&self, config_dir: &str, session: Option<&str>, at: i64) -> &str {
+        self.find(config_dir, session, at)
+            .unwrap_or(CLAUDE_UNASSIGNED)
+    }
+
+    /// Antigravity's conversations do not say whose they are either.
+    pub fn antigravity(&self, config_dir: &str, at: i64) -> &str {
+        self.find(config_dir, None, at)
+            .unwrap_or(ANTIGRAVITY_UNASSIGNED)
+    }
+
+    fn find(&self, config_dir: &str, session: Option<&str>, at: i64) -> Option<&str> {
         session
             .and_then(|s| self.sessions.get(s))
             .and_then(|t| t.at(at))
             .or_else(|| self.dirs.get(config_dir).and_then(|t| t.at(at)))
             .or_else(|| self.only.get(config_dir).map(String::as_str))
-            .unwrap_or(CLAUDE_UNASSIGNED)
     }
 }
 

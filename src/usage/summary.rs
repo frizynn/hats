@@ -153,9 +153,10 @@ pub fn render(report: &Report, width: usize) -> Vec<String> {
     };
     out.push(String::new());
     out.push("ACCOUNT".to_owned());
+    let harness_width = accounts.keys().map(|(h, _)| h.len()).max().unwrap_or(0);
     let accounts = accounts
         .into_iter()
-        .map(|((harness, label), c)| (format!("{harness:<6} {label}"), c))
+        .map(|((harness, label), c)| (format!("{harness:<harness_width$} {label}"), c))
         .collect();
     for (name, cells) in sorted(accounts) {
         out.push(line(&format!("  {name}"), &cells));
@@ -204,6 +205,9 @@ fn footer(report: &Report, unpriced: &[&str], width: usize) -> Vec<String> {
         None => String::new(),
     };
     text.push_str(&format!("Prices of {}.", report.prices_checked));
+    if let Some(note) = report.scan.unreadable_note() {
+        text.push_str(&format!(" {note}"));
+    }
     if !unpriced.is_empty() {
         text.push_str(&format!(
             " No list price for {}: counted in tokens only.",

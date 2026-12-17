@@ -1,5 +1,6 @@
-//! The scan: Claude Code transcripts and Codex rollouts to token totals per
-//! local day, harness, account, model and project.
+//! The scan: Claude Code transcripts, Codex rollouts and Antigravity
+//! conversations to token totals per local day, harness, account, model and
+//! project.
 //!
 //! Only bytes appended since the last scan are read, and only whole lines: a
 //! half-written tail is read again next time. Rows are found by byte markers
@@ -22,6 +23,7 @@ use serde::Serialize;
 
 use super::Day;
 use super::accounts::{Book, CODEX_UNASSIGNED, codex_account};
+use super::antigravity;
 use super::bytes::{
     find, hash, iso_ms_at, object_at, object_end, rfind, starts_with_at, string_at, string_end,
     text, top_level_fields, uint_at,
@@ -38,6 +40,8 @@ pub struct Roots {
     /// Config dir as the switch logs name it, and its `projects` directory.
     pub claude: Vec<(String, PathBuf)>,
     pub codex: Vec<PathBuf>,
+    /// Antigravity's directory and the conversations in it.
+    pub antigravity: Vec<(String, PathBuf)>,
 }
 
 pub struct Input<'a> {
@@ -69,12 +73,28 @@ pub struct Stats {
     pub fallback: u64,
     /// Rows that did not parse.
     pub skipped: u64,
+    /// Antigravity conversations `sqlite3` could not read; the next scan
+    /// tries again.
+    pub unreadable: u64,
     pub ms: u64,
+}
+
+impl Stats {
+    /// What to say about the conversations that could not be read.
+    pub fn unreadable_note(&self) -> Option<String> {
+        (self.unreadable > 0).then(|| {
+            format!(
+                "{} Antigravity conversations could not be read: hats reads them with `sqlite3`.",
+                self.unreadable
+            )
+        })
+    }
 }
 
 struct Job {
     path: PathBuf,
     key: String,
+    /// Bytes; for an Antigravity conversation, when it last changed.
     size: u64,
     harness: Harness,
     config_dir: String,
@@ -154,6 +174,9 @@ pub fn scan(tally: &mut Tally, input: &Input) -> Stats {
             pending[index] = Some(done);
             while let Some(done) = pending.get_mut(at).and_then(Option::take) {
                 count(&mut tally.totals, &mut tally.seen, &done, &mut stats);
+                if done.harness == Harness::Antigravity && done.entry.is_none() {
+                    stats.unreadable += 1;
+                }
                 if let Some(entry) = done.entry {
                     stats.read += 1;
                     read.push((at, entry));
@@ -276,9 +299,45 @@ fn queue(state: &mut ScanState, input: &Input, stats: &mut Stats) -> Vec<Job> {
             }
         }
     }
+    for (config_dir, conversations) in &input.roots.antigravity {
+        let mut dbs: Vec<PathBuf> = fs::read_dir(conversations)
+            .map(|entries| entries.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
+        dbs.retain(|p| p.extension().is_some_and(|e| e == "db"));
+        dbs.sort();
+        for path in dbs {
+            let key = path.to_string_lossy().into_owned();
+            stats.files += 1;
+            live_files.insert(key.clone());
+            let changed = changed_at(&path);
+            if state.files.get(&key).is_some_and(|e| e.s == changed) {
+                continue;
+            }
+            jobs.push(Job {
+                path,
+                key,
+                size: changed,
+                harness: Harness::Antigravity,
+                config_dir: config_dir.clone(),
+                session: None,
+            });
+        }
+    }
     state.dirs.retain(|dir, _| live_dirs.contains(dir));
     state.files.retain(|key, _| live_files.contains(key));
     jobs
+}
+
+/// When a SQLite file last changed, in nanoseconds: what it gains goes to
+/// its `-wal` file first.
+fn changed_at(db: &Path) -> u64 {
+    [db, &antigravity::wal(db)]
+        .into_iter()
+        .filter_map(|p| fs::metadata(p).ok())
+        .filter(|m| m.len() > 0)
+        .map(|m| (m.mtime() * 1_000_000_000 + m.mtime_nsec()) as u64)
+        .max()
+        .unwrap_or(0)
 }
 
 fn walk(
@@ -471,6 +530,16 @@ impl<'a> Reader<'a> {
     fn read(&mut self, index: usize, job: &Job, mut entry: FileEntry) -> Done {
         let mut out = Out::default();
         self.keys.clear();
+        if job.harness == Harness::Antigravity {
+            let entry = self.conversation(job, entry, &mut out);
+            return Done {
+                index,
+                harness: job.harness,
+                entry,
+                bytes: 0,
+                out,
+            };
+        }
         let Ok(file) = File::open(&job.path) else {
             return Done {
                 index,
@@ -488,6 +557,7 @@ impl<'a> Reader<'a> {
         let markers: &[memmem::Finder] = match job.harness {
             Harness::Claude => &NEEDLES.claude,
             Harness::Codex => &NEEDLES.codex,
+            Harness::Antigravity => unreachable!("read above"),
         };
         let mut buf = std::mem::take(&mut self.buf);
         let (offset, bytes) =
@@ -500,6 +570,7 @@ impl<'a> Reader<'a> {
                 |line, m| match job.harness {
                     Harness::Claude => self.claude_row(line, m, job, &mut entry, &mut out),
                     Harness::Codex => self.codex_row(line, m, &mut entry, &mut out),
+                    Harness::Antigravity => unreachable!("read above"),
                 },
             );
         self.buf = buf;
@@ -512,6 +583,46 @@ impl<'a> Reader<'a> {
             bytes,
             out,
         }
+    }
+
+    /// An Antigravity conversation's responses since the last one counted;
+    /// `None` when it could not be read.
+    fn conversation(
+        &mut self,
+        job: &Job,
+        mut entry: FileEntry,
+        out: &mut Out,
+    ) -> Option<FileEntry> {
+        // From the last one counted, to see it is still there: going back in
+        // a conversation may write others in its place. Those are read from
+        // the start, and the keys keep the rest from counting twice.
+        let from = entry.o.saturating_sub(1);
+        let mut talk = antigravity::read(&job.path, from).ok()?;
+        if entry.m.is_some() && talk.responses.first().map(|r| &r.id) != entry.m.as_ref() {
+            talk = antigravity::read(&job.path, 0).ok()?;
+            entry.o = 0;
+        }
+        if entry.r.is_none() {
+            entry.r = talk.cwd.as_deref().map(|cwd| self.repo(cwd));
+        }
+        let repo = entry.r.as_deref().unwrap_or("?");
+        for r in talk.responses.iter().filter(|r| r.idx >= entry.o) {
+            let account = self.input.book.antigravity(&job.config_dir, r.ms);
+            let ctx = out.ctx(account, &r.model, repo);
+            out.rows.push(Row {
+                key: hash(r.id.as_bytes(), b"antigravity"),
+                day: self.day(r.ms),
+                utc_day: utc_day(r.ms),
+                ctx,
+                tokens: r.tokens,
+            });
+        }
+        if let Some(last) = talk.responses.last() {
+            entry.o = last.idx + 1;
+            entry.m = Some(last.id.clone());
+        }
+        entry.s = job.size;
+        Some(entry)
     }
 
     fn claude_row(&mut self, b: &[u8], m: usize, job: &Job, entry: &mut FileEntry, out: &mut Out) {

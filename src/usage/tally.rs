@@ -83,7 +83,9 @@ pub struct FileEntry {
     /// Project key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub r: Option<String>,
-    /// Codex: model, account and cumulative totals so far.
+    /// Codex: model, account and cumulative totals so far. Antigravity: `m`
+    /// is the last response counted, `o` the row after it and `s` when the
+    /// file last changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub m: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -232,6 +234,9 @@ pub struct Tally {
     files: Option<Generation>,
 }
 
+/// Version 2 has Antigravity's days, which a hats of version 1 would drop.
+const VERSION: u32 = 2;
+
 /// Days of message keys kept for deduplication across logs; Claude Code
 /// deletes transcripts after 30.
 const SEEN_DAYS: u16 = 90;
@@ -264,14 +269,14 @@ impl TotalsFile {
             return Ok(None);
         };
         match serde_json::from_slice::<Self>(&bytes) {
-            Ok(totals) if totals.v == 1 => Ok(Some(totals)),
+            Ok(totals) if (1..=VERSION).contains(&totals.v) => Ok(Some(totals)),
             _ => {
                 #[derive(Deserialize)]
                 struct Version {
                     v: u32,
                 }
                 match serde_json::from_slice::<Version>(&bytes) {
-                    Ok(Version { v }) if v > 1 => Err(format!(
+                    Ok(Version { v }) if v > VERSION => Err(format!(
                         "{}: saved by a newer hats (version {v}); use that one",
                         path.display()
                     )),
@@ -345,6 +350,7 @@ impl Tally {
                 let harness = match harness {
                     "claude" => Harness::Claude,
                     "codex" => Harness::Codex,
+                    "antigravity" => Harness::Antigravity,
                     _ => continue,
                 };
                 let t = &mut out.totals;
@@ -414,7 +420,7 @@ impl Tally {
                 .insert(name, *sum);
         }
         let file = TotalsFile {
-            v: 1,
+            v: VERSION,
             tracked_from: t.tracked_from.to_string(),
             logs_from: t.logs_from.map(|d| d.to_string()),
             days,

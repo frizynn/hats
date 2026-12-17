@@ -1,4 +1,5 @@
 mod account;
+mod antigravity;
 mod auto;
 mod background;
 mod config;
@@ -47,7 +48,8 @@ Examples:
   hats setup                            install the hooks, status line and shell functions
   hats                                  open the interactive view";
 
-/// Switch Claude Code and Codex between accounts, one config directory each.
+/// Switch Claude Code and Codex between accounts, one config directory each,
+/// and show Antigravity's limits and token use next to theirs.
 ///
 /// Each account is a full CLAUDE_CONFIG_DIR or CODEX_HOME where the harness logs
 /// in by itself. Claude Code sessions all run in ~/.claude, and a change of
@@ -182,7 +184,7 @@ enum Cmd {
     /// Claude Code hooks; `hats setup` installs them.
     #[command(hide = true)]
     Hook { event: HookEvent },
-    /// Ask the provider for every Claude Code account's limits now; the
+    /// Ask for every Claude Code account's and Antigravity's limits now; the
     /// status line runs it at most once a minute.
     #[command(hide = true)]
     Poll,
@@ -384,7 +386,7 @@ fn run_hook(store: &Store, event: HookEvent) -> Result<Option<String>, String> {
 
 fn flag(harness: Harness) -> &'static str {
     match harness {
-        Harness::Claude => "",
+        Harness::Claude | Harness::Antigravity => "",
         Harness::Codex => " --codex",
     }
 }

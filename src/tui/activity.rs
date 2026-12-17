@@ -168,6 +168,7 @@ impl App<'_> {
         let harness = match e.harness {
             Harness::Claude => "Claude",
             Harness::Codex => "Codex ",
+            Harness::Antigravity => "Antigravity",
         };
         let mut spans = vec![
             Span::styled(format!("{:>9}  ", view::clock(e.at, now)), self.dim()),
