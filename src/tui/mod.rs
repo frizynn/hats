@@ -61,7 +61,7 @@ static POLL_NOW: std::sync::OnceLock<std::sync::mpsc::Sender<()>> = std::sync::O
 /// open, and at once after `poll_now`; the view redraws when they land in
 /// `limits.json`.
 fn poll_while_open() {
-    let Ok(me) = std::env::current_exe() else {
+    let Ok(me) = crate::me() else {
         return;
     };
     let (now, asked) = std::sync::mpsc::channel();
@@ -214,7 +214,7 @@ struct Child {
 
 impl Child {
     fn command(&self) -> io::Result<Command> {
-        let mut cmd = Command::new(std::env::current_exe()?);
+        let mut cmd = Command::new(crate::me()?);
         if self.harness == Harness::Codex {
             cmd.arg("--codex");
         }
@@ -401,14 +401,24 @@ impl<'a> App<'a> {
     }
 
     fn draw(&mut self, frame: &mut Frame) {
+        let area = frame.area();
+        let width = usize::from(area.width);
+        let said = if self.accounts.prompt_shown(self.tab) {
+            self.prompt_lines(width).len()
+        } else if self.settings.edit_shown(self.tab) {
+            1
+        } else {
+            self.message_lines(width).len()
+        };
+        let said = (said as u16).clamp(1, (area.height / 2).max(1));
         let [tabs, rule, body, message, footer] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Min(1),
-            Constraint::Length(1),
+            Constraint::Length(said),
             Constraint::Length(1),
         ])
-        .areas(frame.area());
+        .areas(area);
         self.draw_tabs(frame, tabs);
         frame.render_widget(
             Paragraph::new("─".repeat(usize::from(rule.width))).style(self.dim()),
@@ -448,13 +458,19 @@ impl<'a> App<'a> {
         frame.render_widget(Paragraph::new(Line::from(spans)), area);
     }
 
-    fn draw_message(&self, frame: &mut Frame, area: Rect) {
-        let line = match &self.message {
-            Some(m) if m.error => Line::styled(m.text.clone(), self.theme.fg(Color::Red)),
-            Some(m) => Line::styled(m.text.clone(), self.theme.fg(Color::Green)),
-            None => Line::default(),
+    fn message_lines(&self, width: usize) -> Vec<Line<'static>> {
+        let Some(m) = &self.message else {
+            return Vec::new();
         };
-        frame.render_widget(Paragraph::new(line), area);
+        let color = if m.error { Color::Red } else { Color::Green };
+        crate::view::wrap(&m.text, width)
+            .map(|l| Line::styled(l, self.theme.fg(color)))
+            .collect()
+    }
+
+    fn draw_message(&self, frame: &mut Frame, area: Rect) {
+        let lines = self.message_lines(usize::from(area.width));
+        frame.render_widget(Paragraph::new(lines), area);
     }
 
     /// The keys of the current tab, as `key what` pairs.
